@@ -86,6 +86,43 @@ export async function sendDialogTemplateMessage(input: {
     : undefined;
 }
 
+export type DialogMessageStatus = {
+  id: string;
+  status: 'QUEUED' | 'SENT' | 'DELIVERED' | 'READ' | 'FAILED';
+  metaMessageId: string | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  sentAt: string | null;
+  deliveredAt: string | null;
+  readAt: string | null;
+  failedAt: string | null;
+  updatedAt: string;
+};
+
+export async function getDialogMessageStatus(messageId: string): Promise<DialogMessageStatus> {
+  if (!env.DIALOG_SERVICE_URL || !env.DIALOG_API_KEY) {
+    throw new Error('Dialog direct messaging configuration is incomplete');
+  }
+
+  const response = await axios.get(
+    `${env.DIALOG_SERVICE_URL.replace(/\/+$/, '')}/api/v1/messages/${encodeURIComponent(messageId)}/status`,
+    {
+      headers: { 'X-API-Key': env.DIALOG_API_KEY },
+      timeout: 12000,
+    },
+  );
+  const status = response.data?.data;
+  if (
+    !status ||
+    status.id !== messageId ||
+    !['QUEUED', 'SENT', 'DELIVERED', 'READ', 'FAILED'].includes(status.status)
+  ) {
+    throw new Error('Dialog returned an invalid message status response');
+  }
+
+  return status as DialogMessageStatus;
+}
+
 export async function getWhatsAppNotificationSettings(): Promise<{
   enabled: boolean;
 }> {

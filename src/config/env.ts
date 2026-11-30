@@ -48,6 +48,10 @@ const envSchema = z.object({
   DIALOG_SERVICE_URL: z.string().url().optional(),
   DIALOG_ORGANIZATION_ID: z.string().optional(),
   DIALOG_API_KEY: z.string().min(1).optional(),
+  DIALOG_AADHAAR_SEND_ENABLED: z.preprocess(
+    (value) => value === 'true',
+    z.boolean().default(false),
+  ),
   DIALOG_TEMPLATE_NAME: z.string().default('extrahand_nearby_work_skill_match'),
   DIALOG_TEMPLATE_LANGUAGE: z.string().min(2).max(10).default('en'),
   DIALOG_PHONE_NUMBER_ID: z.preprocess(
