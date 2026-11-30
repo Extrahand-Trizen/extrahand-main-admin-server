@@ -16,7 +16,7 @@ const MAX_MESSAGE_LENGTH = 500;
 const MAX_HISTORY_LIMIT = 100;
 const MAX_SELECTED_USERS = 500;
 
-type BroadcastStatus = 'scheduled' | 'sending' | 'sent' | 'failed' | 'cancelled';
+type BroadcastStatus = 'queued' | 'scheduled' | 'sending' | 'sent' | 'failed' | 'cancelled';
 
 function isBroadcastApp(value: unknown): value is BroadcastApp {
   return typeof value === 'string' && (BROADCAST_APPS as string[]).includes(value);
@@ -31,6 +31,10 @@ function toBroadcastStatus(campaign: any): BroadcastStatus {
       return 'failed';
     case 'CANCELLED':
       return 'cancelled';
+    case 'QUEUED':
+      return campaign.scheduledAt && new Date(campaign.scheduledAt).getTime() > Date.now()
+        ? 'scheduled'
+        : 'queued';
     case 'SENDING':
       return 'sending';
     default: {
@@ -68,7 +72,11 @@ function toBroadcastDto(campaign: any) {
     title: campaign.title,
     message: campaign.body,
     imageUrl: campaign.imageUrl || null,
-    recipientCount: isSelected ? userIds.length : campaign.audienceSize ?? 0,
+    recipientCount: isSelected
+      ? userIds.length
+      : campaign.audienceSize === null
+        ? null
+        : campaign.audienceSize ?? 0,
     deliveredCount: campaign.sentCount ?? 0,
     failedCount: campaign.failedCount ?? 0,
     status: toBroadcastStatus(campaign),
@@ -150,13 +158,14 @@ export class AppNotificationController {
       );
 
       const users = Array.isArray(result?.data) ? result.data : [];
+      const recipientRole = app === 'customer_app' ? 'customer' : 'helper';
       res.json({
         success: true,
         data: users.map((user: any) => ({
           uid: user.uid || user.userId,
           name: user.name || '',
           phone: user.phone || '',
-          role: user.role || (app === 'customer_app' ? 'customer' : 'helper'),
+          role: recipientRole,
         })),
         pagination: result?.pagination,
       });
@@ -336,7 +345,7 @@ export class AppNotificationController {
       res.status(201).json({
         success: true,
         data: campaign ? toBroadcastDto(campaign) : null,
-        message: scheduledIso ? 'Notification scheduled' : 'Notification is being sent',
+        message: scheduledIso ? 'Notification scheduled' : 'Notification queued',
       });
     } catch (error: any) {
       logger.error('Send notification broadcast error:', error?.message);
