@@ -35,8 +35,14 @@ export class NotificationServiceClient {
     body: string;
     imageUrl?: string;
     scheduledAt?: string;
-    /** Omit to send to every user of the app. */
+    /** Omit both userIds and audienceFilter to target every user of the app. */
     userIds?: string[];
+    audienceFilter?: {
+      targetType: 'location';
+      city?: string;
+      area?: string;
+      workArea?: string;
+    };
     createdBy: string;
   }): Promise<any> {
     const response = await this.client.post('/campaigns', payload);

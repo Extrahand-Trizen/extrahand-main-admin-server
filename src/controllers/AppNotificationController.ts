@@ -45,11 +45,26 @@ function toBroadcastDto(campaign: any) {
     ? campaign.userIds.map((id: unknown) => String(id || '').trim()).filter(Boolean)
     : [];
   const isSelected = userIds.length > 0;
+  const audienceFilter =
+    campaign.audienceFilter && typeof campaign.audienceFilter === 'object'
+      ? campaign.audienceFilter
+      : {};
+  const locationFilter = ['city', 'area', 'workArea'].reduce<Record<string, string>>(
+    (filters, key) => {
+      if (typeof audienceFilter[key] === 'string' && audienceFilter[key].trim()) {
+        filters[key] = audienceFilter[key].trim();
+      }
+      return filters;
+    },
+    {},
+  );
+  const isLocation = Object.keys(locationFilter).length > 0;
   return {
     id: String(campaign._id),
     app: campaign.app,
-    recipientType: isSelected ? 'selected' : 'all',
+    recipientType: isSelected ? 'selected' : isLocation ? 'location' : 'all',
     userIds,
+    ...(isLocation ? { audienceFilter: locationFilter } : {}),
     title: campaign.title,
     message: campaign.body,
     imageUrl: campaign.imageUrl || null,
@@ -80,19 +95,20 @@ export class AppNotificationController {
       const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
       const city = typeof req.query.city === 'string' ? req.query.city.trim() : '';
       const area = typeof req.query.area === 'string' ? req.query.area.trim() : '';
+      const workArea = typeof req.query.workArea === 'string' ? req.query.workArea.trim() : '';
 
       if (app !== 'customer_app' && app !== 'helper_app') {
         res.status(400).json({ success: false, error: 'app must be customer_app or helper_app' });
         return;
       }
-      if (!search && !city && !area) {
+      if (!search && !city && !area && !workArea) {
         res.status(400).json({
           success: false,
-          error: 'Provide at least one of search, city, or area',
+          error: 'Provide at least one of search, city, area, or workArea',
         });
         return;
       }
-      if ([search, city, area].some((value) => value.length > 120)) {
+      if ([search, city, area, workArea].some((value) => value.length > 120)) {
         res.status(400).json({ success: false, error: 'Search filters must be 120 characters or fewer' });
         return;
       }
@@ -116,6 +132,7 @@ export class AppNotificationController {
         search: search || undefined,
         city: city || undefined,
         area: area || undefined,
+        workArea: workArea || undefined,
       });
 
       await createAuditLog(
@@ -123,7 +140,13 @@ export class AppNotificationController {
         'notification.recipients.search',
         'notification_recipient_search',
         app,
-        { app, hasSearch: Boolean(search), hasCity: Boolean(city), hasArea: Boolean(area) },
+        {
+          app,
+          hasSearch: Boolean(search),
+          hasCity: Boolean(city),
+          hasArea: Boolean(area),
+          hasWorkArea: Boolean(workArea),
+        },
       );
 
       const users = Array.isArray(result?.data) ? result.data : [];
@@ -183,14 +206,22 @@ export class AppNotificationController {
 
   /**
    * POST /api/v1/notifications/broadcasts
-   * Body: { app, title, message, imageUrl?, scheduledAt?, recipientType?: 'all' | 'selected', userIds? }
+   * Body: { app, title, message, recipientType?: 'all' | 'selected' | 'location', userIds?, city?, area?, workArea? }
    */
   static async sendBroadcast(req: Request, res: Response): Promise<void> {
     try {
       const { app, imageUrl, scheduledAt } = req.body || {};
       const title = String(req.body?.title || '').trim();
       const message = String(req.body?.message || '').trim();
-      const recipientType = req.body?.recipientType === 'selected' ? 'selected' : 'all';
+      const requestedRecipientType = req.body?.recipientType;
+      if (
+        requestedRecipientType !== undefined &&
+        !['all', 'selected', 'location'].includes(requestedRecipientType)
+      ) {
+        res.status(400).json({ success: false, error: 'recipientType must be all, selected, or location' });
+        return;
+      }
+      const recipientType: 'all' | 'selected' | 'location' = requestedRecipientType || 'all';
 
       if (!isBroadcastApp(app)) {
         res.status(400).json({ success: false, error: 'Select a valid app' });
@@ -198,6 +229,9 @@ export class AppNotificationController {
       }
 
       let userIds: string[] | undefined;
+      let audienceFilter:
+        | { targetType: 'location'; city?: string; area?: string; workArea?: string }
+        | undefined;
       if (recipientType === 'selected') {
         const raw: unknown[] = Array.isArray(req.body?.userIds) ? req.body.userIds : [];
         userIds = Array.from(new Set(raw.map((id) => String(id || '').trim()).filter(Boolean)));
@@ -209,6 +243,47 @@ export class AppNotificationController {
           res.status(400).json({ success: false, error: `You can select up to ${MAX_SELECTED_USERS} users` });
           return;
         }
+      }
+      if (recipientType === 'location') {
+        if (req.body?.userIds !== undefined) {
+          res.status(400).json({ success: false, error: 'Do not provide userIds for a location audience' });
+          return;
+        }
+
+        if (app === 'customer_app') {
+          const city = typeof req.body?.city === 'string' ? req.body.city.trim() : '';
+          const area = typeof req.body?.area === 'string' ? req.body.area.trim() : '';
+          if (!city) {
+            res.status(400).json({ success: false, error: 'city is required for customer location targeting' });
+            return;
+          }
+          if (city.length > 120 || area.length > 120) {
+            res.status(400).json({ success: false, error: 'Location filters must be 120 characters or fewer' });
+            return;
+          }
+          audienceFilter = { targetType: 'location', city, ...(area ? { area } : {}) };
+        } else if (app === 'helper_app') {
+          const workArea = typeof req.body?.workArea === 'string' ? req.body.workArea.trim() : '';
+          if (!workArea) {
+            res.status(400).json({ success: false, error: 'workArea is required for helper location targeting' });
+            return;
+          }
+          if (workArea.length > 120) {
+            res.status(400).json({ success: false, error: 'workArea must be 120 characters or fewer' });
+            return;
+          }
+          audienceFilter = { targetType: 'location', workArea };
+        } else {
+          res.status(400).json({
+            success: false,
+            error: 'Location targeting is available for customer_app and helper_app',
+          });
+          return;
+        }
+      }
+      if (recipientType === 'all' && req.body?.userIds !== undefined) {
+        res.status(400).json({ success: false, error: 'Omit userIds when recipientType is all' });
+        return;
       }
       if (!title || title.length > MAX_TITLE_LENGTH) {
         res.status(400).json({ success: false, error: `Title is required (max ${MAX_TITLE_LENGTH} characters)` });
@@ -244,6 +319,7 @@ export class AppNotificationController {
         imageUrl: imageUrl ? String(imageUrl) : undefined,
         scheduledAt: scheduledIso,
         userIds,
+        audienceFilter,
         createdBy: req.admin?.email || req.admin?.userId || 'admin',
       });
 
@@ -254,6 +330,7 @@ export class AppNotificationController {
         title,
         scheduledAt: scheduledIso || null,
         recipientCount: campaign?.audienceSize ?? null,
+        ...(audienceFilter ? { audienceFilter } : {}),
       });
 
       res.status(201).json({
