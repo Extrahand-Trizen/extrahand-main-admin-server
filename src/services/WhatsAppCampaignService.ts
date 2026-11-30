@@ -49,6 +49,18 @@ type DialogTemplate = {
   } | null;
 };
 
+type AadhaarFollowUpRuntimeConfig = {
+  template: {
+    id: string;
+    metaTemplateName: string;
+    language: string;
+  } | null;
+  webhookUrl: string;
+  webhookEnabled: boolean;
+  webhookSecret: string | null;
+  webhookTemplateId: string | null;
+};
+
 type CampaignForSend = {
   _id: unknown;
   app: WhatsAppCampaignApp;
@@ -57,9 +69,16 @@ type CampaignForSend = {
   variables: Record<string, string>;
 };
 
+function assertDialogApiConfiguration(): void {
+  if (!env.DIALOG_SERVICE_URL || !env.DIALOG_API_KEY) {
+    throw new Error('Dialog service URL and API key configuration is incomplete');
+  }
+}
+
 function assertDialogConfiguration(): void {
-  if (!env.DIALOG_SERVICE_URL || !env.DIALOG_ORGANIZATION_ID || !env.DIALOG_API_KEY) {
-    throw new Error('Dialog template and messaging configuration is incomplete');
+  assertDialogApiConfiguration();
+  if (!env.DIALOG_ORGANIZATION_ID) {
+    throw new Error('Dialog organization ID configuration is incomplete');
   }
 }
 
@@ -74,8 +93,8 @@ function dialogBaseUrl(): string {
   return env.DIALOG_SERVICE_URL!.replace(/\/+$/, '');
 }
 
-export async function listApprovedWhatsAppTemplates(): Promise<DialogTemplate[]> {
-  assertDialogConfiguration();
+async function fetchApprovedWhatsAppTemplates(): Promise<DialogTemplate[]> {
+  assertDialogApiConfiguration();
   const templates: DialogTemplate[] = [];
   let page = 1;
   let totalPages = 1;
@@ -97,20 +116,65 @@ export async function listApprovedWhatsAppTemplates(): Promise<DialogTemplate[]>
     page += 1;
   } while (page <= totalPages);
 
-  return templates.filter(
-    (template) =>
-      template.metaStatus === 'APPROVED' &&
-      template.organizationId === env.DIALOG_ORGANIZATION_ID,
-  );
+  return templates.filter((template) => template.metaStatus === 'APPROVED');
 }
 
-async function getApprovedWhatsAppTemplate(templateId: string): Promise<DialogTemplate> {
-  assertDialogConfiguration();
+async function fetchWhatsAppTemplate(templateId: string): Promise<DialogTemplate | undefined> {
+  assertDialogApiConfiguration();
   const response = await axios.get(
     `${dialogBaseUrl()}/api/v1/templates/${encodeURIComponent(templateId)}`,
     { headers: dialogHeaders(), timeout: 12000 },
   );
-  const template = response.data?.data as DialogTemplate | undefined;
+  return response.data?.data as DialogTemplate | undefined;
+}
+
+function isAadhaarFollowUpRuntimeConfig(
+  value: unknown,
+): value is AadhaarFollowUpRuntimeConfig {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const config = value as Record<string, unknown>;
+  const template = config.template;
+  const validTemplate =
+    template === null ||
+    (typeof template === 'object' &&
+      template !== null &&
+      typeof (template as Record<string, unknown>).id === 'string' &&
+      typeof (template as Record<string, unknown>).metaTemplateName === 'string' &&
+      typeof (template as Record<string, unknown>).language === 'string');
+  return (
+    validTemplate &&
+    typeof config.webhookUrl === 'string' &&
+    typeof config.webhookEnabled === 'boolean' &&
+    (typeof config.webhookSecret === 'string' || config.webhookSecret === null) &&
+    (typeof config.webhookTemplateId === 'string' || config.webhookTemplateId === null)
+  );
+}
+
+export async function getAadhaarFollowUpRuntimeConfig(): Promise<AadhaarFollowUpRuntimeConfig> {
+  assertDialogApiConfiguration();
+  const response = await axios.get(
+    `${dialogBaseUrl()}/api/v1/aadhaar-followups/config/runtime`,
+    {
+      headers: dialogHeaders(),
+      timeout: 12000,
+    },
+  );
+  const config: unknown = response.data?.data;
+  if (!isAadhaarFollowUpRuntimeConfig(config)) {
+    throw new Error('Dilog returned an invalid Aadhaar follow-up configuration');
+  }
+  return config;
+}
+
+export async function listApprovedWhatsAppTemplates(): Promise<DialogTemplate[]> {
+  assertDialogConfiguration();
+  const templates = await fetchApprovedWhatsAppTemplates();
+  return templates.filter((template) => template.organizationId === env.DIALOG_ORGANIZATION_ID);
+}
+
+export async function getApprovedWhatsAppTemplate(templateId: string): Promise<DialogTemplate> {
+  assertDialogConfiguration();
+  const template = await fetchWhatsAppTemplate(templateId);
   if (
     !template ||
     template.id !== templateId ||
@@ -119,6 +183,52 @@ async function getApprovedWhatsAppTemplate(templateId: string): Promise<DialogTe
   ) {
     throw new WhatsAppCampaignInputError(
       'The selected template is no longer approved or is not available for this organization',
+    );
+  }
+  return template;
+}
+
+export async function listApprovedAadhaarWhatsAppTemplates(): Promise<DialogTemplate[]> {
+  const config = await getAadhaarFollowUpRuntimeConfig();
+  if (!config.template) {
+    throw new WhatsAppCampaignInputError(
+      'Select an approved Aadhaar follow-up template in Dilog Integrations before sending',
+    );
+  }
+  const template = await fetchWhatsAppTemplate(config.template.id);
+  if (
+    !template ||
+    template.id !== config.template.id ||
+    template.metaStatus !== 'APPROVED' ||
+    template.metaTemplateName !== config.template.metaTemplateName ||
+    template.language !== config.template.language
+  ) {
+    throw new WhatsAppCampaignInputError(
+      'The configured Aadhaar follow-up template is no longer approved or available',
+    );
+  }
+  return [template];
+}
+
+export async function getApprovedAadhaarWhatsAppTemplate(
+  templateId: string,
+): Promise<DialogTemplate> {
+  const config = await getAadhaarFollowUpRuntimeConfig();
+  if (!config.template || config.template.id !== templateId) {
+    throw new WhatsAppCampaignInputError(
+      'Select the configured Aadhaar follow-up template from Dilog Integrations',
+    );
+  }
+  const template = await fetchWhatsAppTemplate(templateId);
+  if (
+    !template ||
+    template.id !== templateId ||
+    template.metaStatus !== 'APPROVED' ||
+    template.metaTemplateName !== config.template.metaTemplateName ||
+    template.language !== config.template.language
+  ) {
+    throw new WhatsAppCampaignInputError(
+      'The configured Aadhaar follow-up template is no longer approved or available',
     );
   }
   return template;
@@ -138,25 +248,37 @@ function collectTemplateVariableIndexes(value: unknown, found = new Set<number>(
   return [...found].sort((first, second) => first - second);
 }
 
-function templateVariableIndexes(template: DialogTemplate): number[] {
+export function templateVariableDefinitions(
+  template: DialogTemplate,
+): Array<{ index: number; name?: string }> {
   const schema = template.currentVersionDetail?.variableSchema;
-  let schemaIndexes: number[] = [];
+  let schemaVariables: Array<{ index: number; name?: string }> = [];
   if (schema && typeof schema === 'object' && 'variables' in schema) {
     const variables = (schema as { variables?: unknown }).variables;
     if (Array.isArray(variables)) {
-      schemaIndexes = variables
-        .map((variable) =>
-          variable && typeof variable === 'object' && 'index' in variable
-            ? Number((variable as { index: unknown }).index)
-            : Number.NaN,
-        )
-        .filter((index) => Number.isSafeInteger(index) && index > 0);
+      schemaVariables = variables.flatMap((variable) => {
+          if (!variable || typeof variable !== 'object' || !('index' in variable)) {
+            return [];
+          }
+          const index = Number((variable as { index: unknown }).index);
+          const name =
+            'name' in variable && typeof (variable as { name?: unknown }).name === 'string'
+              ? (variable as { name: string }).name
+              : undefined;
+          if (!Number.isSafeInteger(index) || index <= 0) return [];
+          return [name ? { index, name } : { index }];
+        });
     }
   }
   const componentIndexes = collectTemplateVariableIndexes(
     template.currentVersionDetail?.components,
   );
-  return [...new Set([...schemaIndexes, ...componentIndexes])].sort((a, b) => a - b);
+  const byIndex = new Map<number, { index: number; name?: string }>();
+  for (const variable of schemaVariables) byIndex.set(variable.index, variable);
+  for (const index of componentIndexes) {
+    if (!byIndex.has(index)) byIndex.set(index, { index });
+  }
+  return [...byIndex.values()].sort((first, second) => first.index - second.index);
 }
 
 function normalizeAudience(input: AudienceInput): AudienceInput {
@@ -261,7 +383,7 @@ export async function createWhatsAppCampaign(input: {
     throw new WhatsAppCampaignInputError('There are no eligible recipients for these filters');
   }
 
-  const indexes = templateVariableIndexes(template);
+  const indexes = templateVariableDefinitions(template).map((variable) => variable.index);
   const suppliedVariables =
     input.variables && typeof input.variables === 'object' ? input.variables : {};
   const expectedKeys = new Set(indexes.map(String));
