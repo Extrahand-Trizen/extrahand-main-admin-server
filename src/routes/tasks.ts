@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { TaskManagementController } from '../controllers/TaskManagementController';
 import { verifyAuth, requirePermission, requireSuperAdmin } from '../middleware/auth';
 import { Resource, Action } from '../types/permissions';
+import { OperationsBookingController } from '../controllers/OperationsBookingController';
 
 const router = Router();
 
@@ -13,6 +14,23 @@ router.get(
   '/',
   requirePermission(`${Resource.TASK}.${Action.LIST}`),
   TaskManagementController.listTeamTasks
+);
+
+router.get(
+  '/operations/slots',
+  requirePermission(`${Resource.TASK}.${Action.UPDATE}`),
+  OperationsBookingController.getSlotAvailability,
+);
+
+router.post(
+  '/operations',
+  requirePermission(`${Resource.TASK}.${Action.UPDATE}`),
+  OperationsBookingController.createBooking,
+);
+router.post(
+  '/operations/:orderId/payment',
+  requirePermission(`${Resource.TASK}.${Action.UPDATE}`),
+  OperationsBookingController.linkPayment,
 );
 
 // Delete-request workflows (must come before "/:taskId" routes)

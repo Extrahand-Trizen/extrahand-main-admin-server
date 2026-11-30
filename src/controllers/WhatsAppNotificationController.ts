@@ -111,10 +111,11 @@ async function getTeamPostedWorkRecipients(
     task.requesterPhone ||
     task.customer?.phone;
   const isTeamPosted =
-    task.isTeamPosted === true ||
-    task.postedBy === 'team' ||
-    !profile ||
-    isPhoneInExclusionList(customerPhone, settings.excludedPhones);
+    typeof task.isTeamPosted === 'boolean'
+      ? task.isTeamPosted
+      : task.postedBy === 'team' ||
+        !profile ||
+        isPhoneInExclusionList(customerPhone, settings.excludedPhones);
   if (!isTeamPosted) return { isTeamPosted: false, recipientUids: requestedRecipientUids };
 
   const eligibleStageUids = new Set(

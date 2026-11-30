@@ -178,6 +178,70 @@ export class LocationPricingController {
     );
   }
 
+  static async getGooglePlaceDetails(req: Request, res: Response) {
+    const placeId = String(req.query.placeId || '').trim();
+    if (!placeId) {
+      return res.status(400).json({ success: false, error: 'A Google place is required' });
+    }
+
+    try {
+      const details = await locationPricingClient.getGooglePlaceDetails(placeId);
+      const addressComponents = Array.isArray(details?.address_components)
+        ? details.address_components
+        : [];
+      const formattedAddress = normalizeLocationText(details?.formatted_address);
+      const latitude = Number(details?.geometry?.location?.lat);
+      const longitude = Number(details?.geometry?.location?.lng);
+      const coordinates =
+        Number.isFinite(latitude) &&
+        Number.isFinite(longitude) &&
+        latitude >= -90 &&
+        latitude <= 90 &&
+        longitude >= -180 &&
+        longitude <= 180
+          ? [longitude, latitude]
+          : undefined;
+
+      return res.json({
+        success: true,
+        data: {
+          placeId,
+          name: normalizeLocationText(details?.name) || formattedAddress,
+          address: formattedAddress,
+          formattedAddress,
+          area: pickAddressComponent(
+            addressComponents,
+            'sublocality_level_1',
+            'sublocality',
+            'neighborhood',
+            'administrative_area_level_3',
+          ),
+          city: pickAddressComponent(
+            addressComponents,
+            'locality',
+            'postal_town',
+            'administrative_area_level_3',
+            'administrative_area_level_2',
+          ),
+          state: pickAddressComponent(addressComponents, 'administrative_area_level_1'),
+          pincode: pickAddressComponent(addressComponents, 'postal_code'),
+          ...(coordinates ? { coordinates } : {}),
+        },
+      });
+    } catch (error: any) {
+      logger.error('Google place details lookup failed', error);
+      const upstreamError = error?.response?.data;
+      return res.status(getClientSafeStatus(error)).json({
+        success: false,
+        error:
+          upstreamError?.error ||
+          upstreamError?.message ||
+          error?.message ||
+          'Failed to fetch the selected map location',
+      });
+    }
+  }
+
   static async ensureGoogleLocation(req: Request, res: Response) {
     const candidate = req.body || {};
     const placeId = String(candidate.placeId || '').trim();

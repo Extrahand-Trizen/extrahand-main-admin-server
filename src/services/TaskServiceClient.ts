@@ -151,6 +151,51 @@ export class TaskServiceClient {
     const response = await this.client.get('/api/v1/tasks', { params: normalizedParams });
     return response.data;
   }
+
+  async getOperationsSlotAvailability(params: Record<string, string | number>): Promise<any> {
+    const response = await this.client.get(
+      '/api/v1/bookings/internal/operations/slot-availability',
+      { params },
+    );
+    return response.data;
+  }
+
+  async createOperationsBooking(payload: {
+    customerProfileId: string;
+    addressRef?: string;
+    newAddress?: {
+      address: string;
+      area: string;
+      city: string;
+      state: string;
+      pinCode: string;
+    };
+    items: Array<{ skuSlug: string; categorySlug: string }>;
+    scheduledDate: string;
+    scheduledTimeStart: string;
+    scheduledTimeEnd: string;
+    timeSlot: 'morning' | 'midday' | 'afternoon' | 'evening';
+    razorpayPaymentId?: string;
+    checkoutAttemptId: string;
+    createdByAdminId: string;
+  }): Promise<any> {
+    const response = await this.client.post(
+      '/api/v1/bookings/internal/operations',
+      payload,
+    );
+    return response.data;
+  }
+
+  async linkOperationsBookingPayment(
+    orderId: string,
+    payload: { paymentReference: string; linkedByAdminId: string },
+  ): Promise<any> {
+    const response = await this.client.post(
+      `/api/v1/bookings/internal/operations/${encodeURIComponent(orderId)}/payment`,
+      payload,
+    );
+    return response.data;
+  }
   
   /**
    * Update task

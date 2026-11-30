@@ -32,6 +32,7 @@ router.get('/whatsapp/campaigns/:campaignId/recipients', verifyAuth, requireOper
 
 router.get('/broadcasts', verifyAuth, requireOperationsAdminOrSuperAdmin, AppNotificationController.listBroadcasts);
 router.post('/broadcasts', notificationBroadcastAuth, AppNotificationController.sendBroadcast);
+router.get('/recipients/search', notificationBroadcastAuth, AppNotificationController.searchRecipients);
 router.post('/broadcasts/clear', verifyAuth, requireOperationsAdminOrSuperAdmin, AppNotificationController.clearBroadcasts);
 router.post(
   '/broadcasts/image',

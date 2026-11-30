@@ -8,6 +8,7 @@ import {
   BroadcastApp,
   notificationServiceClient,
 } from '../services/NotificationServiceClient';
+import { userServiceClient } from '../services/UserServiceClient';
 import { getClientSafeStatus } from '../utils/upstreamHttp';
 
 const MAX_TITLE_LENGTH = 100;
@@ -69,6 +70,82 @@ function upstreamError(error: any, fallback: string): string {
 }
 
 export class AppNotificationController {
+  /**
+   * GET /api/v1/notifications/recipients/search
+   * Search notification recipients by app and optional identity/location filters.
+   */
+  static async searchRecipients(req: Request, res: Response): Promise<void> {
+    try {
+      const app = req.query.app;
+      const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+      const city = typeof req.query.city === 'string' ? req.query.city.trim() : '';
+      const area = typeof req.query.area === 'string' ? req.query.area.trim() : '';
+
+      if (app !== 'customer_app' && app !== 'helper_app') {
+        res.status(400).json({ success: false, error: 'app must be customer_app or helper_app' });
+        return;
+      }
+      if (!search && !city && !area) {
+        res.status(400).json({
+          success: false,
+          error: 'Provide at least one of search, city, or area',
+        });
+        return;
+      }
+      if ([search, city, area].some((value) => value.length > 120)) {
+        res.status(400).json({ success: false, error: 'Search filters must be 120 characters or fewer' });
+        return;
+      }
+
+      const requestedPage = Number(req.query.page) || 1;
+      const requestedLimit = Number(req.query.limit) || 20;
+      if (!Number.isInteger(requestedPage) || requestedPage < 1 || requestedPage > 100) {
+        res.status(400).json({ success: false, error: 'page must be an integer from 1 to 100' });
+        return;
+      }
+      if (!Number.isInteger(requestedLimit) || requestedLimit < 1 || requestedLimit > 50) {
+        res.status(400).json({ success: false, error: 'limit must be an integer from 1 to 50' });
+        return;
+      }
+
+      const result = await userServiceClient.listUsers({
+        page: requestedPage,
+        limit: requestedLimit,
+        role: app === 'customer_app' ? 'customer' : 'helper',
+        status: 'active',
+        search: search || undefined,
+        city: city || undefined,
+        area: area || undefined,
+      });
+
+      await createAuditLog(
+        req,
+        'notification.recipients.search',
+        'notification_recipient_search',
+        app,
+        { app, hasSearch: Boolean(search), hasCity: Boolean(city), hasArea: Boolean(area) },
+      );
+
+      const users = Array.isArray(result?.data) ? result.data : [];
+      res.json({
+        success: true,
+        data: users.map((user: any) => ({
+          uid: user.uid || user.userId,
+          name: user.name || '',
+          phone: user.phone || '',
+          role: user.role || (app === 'customer_app' ? 'customer' : 'helper'),
+        })),
+        pagination: result?.pagination,
+      });
+    } catch (error: any) {
+      logger.error('Search notification recipients error:', error?.message);
+      res.status(getClientSafeStatus(error)).json({
+        success: false,
+        error: error?.response?.data?.error || 'Failed to search notification recipients',
+      });
+    }
+  }
+
   /**
    * GET /api/v1/notifications/broadcasts?app=&limit=&skip=
    */
