@@ -17,6 +17,8 @@ export function selectRetryRecipients(
       : configuredRecipients;
   }
 
+  if (previousAttempt.status === 'skipped') return configuredRecipients;
+
   const configured = new Set(configuredRecipients);
   return Array.from(new Set((previousAttempt.failedRecipients || []).filter((recipient) => configured.has(recipient))));
 }

@@ -16,6 +16,13 @@ async function main(): Promise<void> {
     ),
     [],
   );
+  assert.deepEqual(
+    selectRetryRecipients(
+      { status: 'skipped', recipients: [], failedRecipients: [] },
+      ['first@example.com', 'second@example.com'],
+    ),
+    ['first@example.com', 'second@example.com'],
+  );
 
   const attempts: string[] = [];
   let activeSends = 0;
