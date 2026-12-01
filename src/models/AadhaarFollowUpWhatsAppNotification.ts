@@ -18,6 +18,7 @@ export interface AadhaarFollowUpWhatsAppNotificationDocument extends Document {
   };
   idempotencyKey: string;
   dialogIdempotencyKey: string;
+  campaignId?: string;
   dilogMessageId?: string;
   metaMessageId?: string;
   sendStatus: AadhaarWhatsAppSendStatus;
@@ -57,6 +58,7 @@ const AadhaarFollowUpWhatsAppNotificationSchema =
       sentBy: { type: OperatorSchema, required: true },
       idempotencyKey: { type: String, required: true, unique: true },
       dialogIdempotencyKey: { type: String, required: true, unique: true },
+      campaignId: { type: String, index: true },
       dilogMessageId: { type: String },
       metaMessageId: { type: String },
       sendStatus: {

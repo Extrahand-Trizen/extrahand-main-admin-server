@@ -17,6 +17,7 @@ const webhookTestSecret = 'aadhaar-webhook-test-secret-0123456789';
 
 const service = require('../services/AadhaarFollowUpWhatsAppService') as typeof import('../services/AadhaarFollowUpWhatsAppService');
 const notificationModel = require('../models/AadhaarFollowUpWhatsAppNotification') as typeof import('../models/AadhaarFollowUpWhatsAppNotification');
+const campaignModel = require('../models/AadhaarWhatsAppCampaign') as typeof import('../models/AadhaarWhatsAppCampaign');
 const profileModel = require('../models/Profile') as typeof import('../models/Profile');
 const assignmentModel = require('../models/AadhaarKycAssignment') as typeof import('../models/AadhaarKycAssignment');
 
@@ -24,6 +25,7 @@ type MockRecord = Record<string, any>;
 
 const savedDescriptors = new Map<object, Map<string, PropertyDescriptor | undefined>>();
 let records: MockRecord[] = [];
+let campaigns: MockRecord[] = [];
 let currentProfile: MockRecord;
 let sendCount = 0;
 let sendMode: 'success' | 'timeout' | 'rejected' = 'success';
@@ -117,6 +119,7 @@ function installMocks(): void {
     aadhaarKyc: { visibleStatus: 'Not verified' },
   };
   records = [];
+  campaigns = [];
   sendCount = 0;
   sendMode = 'success';
   lastSend = null;
@@ -174,6 +177,40 @@ function installMocks(): void {
     },
     lean: async () => records.filter((record) => matches(record, filter)),
   }));
+  replaceMethod(campaignModel.AadhaarWhatsAppCampaign, 'findOne', (filter: MockRecord) =>
+    queryFor(
+      campaigns.find((campaign) => {
+        if (campaign.campaignId !== filter.campaignId) return false;
+        if (filter.templateId && campaign.templateId !== filter.templateId) return false;
+        const requestedIds = filter.recipients?.$elemMatch?.userId?.$in;
+        return !requestedIds || campaign.recipients.some((recipient: MockRecord) => requestedIds.includes(recipient.userId));
+      }) || null,
+    ),
+  );
+  replaceMethod(campaignModel.AadhaarWhatsAppCampaign, 'create', async (input: MockRecord) => {
+    const campaign = {
+      ...input,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      toObject() {
+        return this;
+      },
+    };
+    campaigns.push(campaign);
+    return campaign;
+  });
+  replaceMethod(campaignModel.AadhaarWhatsAppCampaign, 'updateOne', async (filter: MockRecord, update: MockRecord) => {
+    const campaign = campaigns.find((item) => item.campaignId === filter.campaignId);
+    const recipient = campaign?.recipients.find(
+      (item: MockRecord) => item.userId === filter['recipients.userId'],
+    );
+    if (!recipient) return { modifiedCount: 0 };
+    for (const [field, value] of Object.entries(update.$set || {})) {
+      const property = field.replace('recipients.$.', '');
+      recipient[property] = value;
+    }
+    return { modifiedCount: 1 };
+  });
   replaceMethod(axios, 'get', async (url: string) => {
     if (url.endsWith('/api/v1/aadhaar-followups/config/runtime')) {
       return {
@@ -283,16 +320,12 @@ const operator = {
   isSuperAdmin: false,
 };
 
-function send(
-  idempotencyKey = '123e4567-e89b-42d3-a456-426614174000',
-  allowPendingResend = false,
-) {
+function send(idempotencyKey = '123e4567-e89b-42d3-a456-426614174000') {
   return service.sendAadhaarWhatsAppNotification({
     userId: 'helper-1',
     templateId: 'template-id',
     variables: {},
     idempotencyKey,
-    allowPendingResend,
     operator,
   });
 }
@@ -413,6 +446,68 @@ test('bulk send does not message a phone number that changed after queue loading
   assert.equal(sendCount, 0);
 });
 
+test('one campaign keeps accepted and failed recipient outcomes together across batches', async () => {
+  const allUsersOperator = { ...operator, role: 'platform_admin' };
+  const campaignId = '123e4567-e89b-42d3-a456-426614174006';
+  await service.createAadhaarWhatsAppCampaign({
+    campaignId,
+    templateId: 'template-id',
+    recipients: [
+      { userId: 'helper-1', userName: 'Test Helper', phoneNumber: '919876543210' },
+      { userId: 'helper-2', userName: 'Second Helper', phoneNumber: '919876543210' },
+    ],
+    operator: allUsersOperator,
+  });
+
+  const result = await service.sendAadhaarWhatsAppNotificationsBulk({
+    userIds: ['helper-1', 'helper-2'],
+    expectedPhones: {
+      'helper-1': '919876543210',
+      'helper-2': '919999999999',
+    },
+    templateId: 'template-id',
+    batchId: '123e4567-e89b-42d3-a456-426614174007',
+    campaignId,
+    operator: allUsersOperator,
+  });
+
+  assert.equal(result.accepted, 1);
+  assert.equal(result.failed, 1);
+  const campaign = await service.getAadhaarWhatsAppCampaign(campaignId, allUsersOperator);
+  assert.deepEqual(campaign.counts, {
+    total: 2,
+    accepted: 1,
+    failed: 1,
+    unknown: 0,
+    pending: 0,
+    delivered: 0,
+  });
+  assert.deepEqual(
+    campaign.recipients?.map((recipient: MockRecord) => [recipient.userId, recipient.status]),
+    [
+      ['helper-1', 'accepted'],
+      ['helper-2', 'failed'],
+    ],
+  );
+  assert.match(
+    campaign.recipients?.[1].failureReason || '',
+    /does not match this campaign recipient/,
+  );
+
+  const notification = records.find((record) => record.userId === 'helper-1');
+  assert.ok(notification?.campaignId);
+  await service.processDilogWhatsAppWebhook({
+    event: 'message.delivered',
+    data: {
+      messageId: 'dilog-delivered-campaign-message',
+      idempotencyKey: notification.dialogIdempotencyKey,
+    },
+  });
+  const updatedCampaign = await service.getAadhaarWhatsAppCampaign(campaignId, allUsersOperator);
+  assert.equal(updatedCampaign.counts.delivered, 1);
+  assert.equal(updatedCampaign.recipients?.[0].status, 'delivered');
+});
+
 test('bulk send rejects templates with variables that need operator input', async () => {
   unsupportedBulkVariable = true;
   await assert.rejects(
@@ -490,7 +585,7 @@ test('notification history refreshes sent messages until Dialog confirms deliver
   assert.equal(records[0].active, false);
 });
 
-test('manual resend is allowed only after an active message is confirmed sent', async () => {
+test('a sent message can be followed by another send without delivery confirmation', async () => {
   const first = await send();
   await service.processDilogWhatsAppWebhook({
     event: 'message.sent',
@@ -500,15 +595,10 @@ test('manual resend is allowed only after an active message is confirmed sent', 
       idempotencyKey: records[0].dialogIdempotencyKey,
     },
   });
+  assert.equal(records[0].deliveryStatus, 'sent');
+  assert.equal(records[0].deliveredAt, undefined);
 
-  await assert.rejects(
-    send('123e4567-e89b-42d3-a456-426614174001'),
-    (error: unknown) =>
-      error instanceof service.AadhaarFollowUpWhatsAppError && error.statusCode === 409,
-  );
-  assert.equal(sendCount, 1);
-
-  const resent = await send('123e4567-e89b-42d3-a456-426614174002', true);
+  const resent = await send('123e4567-e89b-42d3-a456-426614174002');
   assert.equal(resent.duplicate, false);
   assert.equal(sendCount, 2);
   assert.equal(records.length, 2);
@@ -520,7 +610,7 @@ test('manual resend is allowed only after an active message is confirmed sent', 
 test('manual resend cannot override a message whose delivery outcome is unresolved', async () => {
   await send();
   await assert.rejects(
-    send('123e4567-e89b-42d3-a456-426614174003', true),
+    send('123e4567-e89b-42d3-a456-426614174003'),
     (error: unknown) =>
       error instanceof service.AadhaarFollowUpWhatsAppError && error.statusCode === 409,
   );
