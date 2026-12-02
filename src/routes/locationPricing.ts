@@ -7,6 +7,7 @@ const router = Router();
 
 // Google search is read-only and does not expose pricing or canonical mutations.
 router.get('/location-search', LocationPricingController.searchLocations);
+router.get('/google-place-details', LocationPricingController.getGooglePlaceDetails);
 
 // Canonical location and pricing operations remain Super Admin-only.
 router.use(verifyAuth, requireSuperAdmin);

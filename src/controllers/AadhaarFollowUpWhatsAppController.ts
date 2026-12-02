@@ -4,8 +4,11 @@ import logger from '../config/logger';
 import { env } from '../config/env';
 import {
   AadhaarFollowUpWhatsAppError,
+  createAadhaarWhatsAppCampaign,
+  getAadhaarWhatsAppCampaign,
   getAadhaarWhatsAppRecipient,
   getAadhaarWhatsAppTemplate,
+  listAadhaarWhatsAppCampaigns,
   listAadhaarWhatsAppHistory,
   listAadhaarWhatsAppTemplates,
   processDilogWhatsAppWebhook,
@@ -161,17 +164,121 @@ export class AadhaarFollowUpWhatsAppController {
     }
   }
 
+  static async createCampaign(req: Request, res: Response): Promise<void> {
+    if (!requireOperator(req, res)) return;
+    const { campaignId, templateId, recipients } = req.body || {};
+    if (
+      typeof campaignId !== 'string' ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(campaignId) ||
+      typeof templateId !== 'string' ||
+      !templateId.trim() ||
+      templateId.length > 200 ||
+      !Array.isArray(recipients) ||
+      recipients.length < 1 ||
+      recipients.length > 10000 ||
+      recipients.some(
+        (recipient: unknown) =>
+          !recipient ||
+          typeof recipient !== 'object' ||
+          Array.isArray(recipient) ||
+          typeof (recipient as Record<string, unknown>).userId !== 'string' ||
+          typeof (recipient as Record<string, unknown>).userName !== 'string' ||
+          typeof (recipient as Record<string, unknown>).phoneNumber !== 'string',
+      )
+    ) {
+      res.status(400).json({ success: false, error: 'Invalid Aadhaar WhatsApp campaign request' });
+      return;
+    }
+
+    try {
+      const campaign = await createAadhaarWhatsAppCampaign({
+        campaignId,
+        templateId: templateId.trim(),
+        recipients,
+        operator: operatorFromRequest(req),
+      });
+      res.status(201).json({ success: true, data: campaign });
+    } catch (error) {
+      if (error instanceof AadhaarFollowUpWhatsAppError) {
+        res.status(error.statusCode).json({ success: false, error: error.message });
+        return;
+      }
+      if (error instanceof WhatsAppCampaignInputError) {
+        res.status(409).json({
+          success: false,
+          error: 'The selected template is no longer available for Aadhaar follow-ups',
+        });
+        return;
+      }
+      logger.error('Create Aadhaar WhatsApp campaign failed', {
+        campaignId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      res.status(500).json({ success: false, error: 'Failed to create Aadhaar WhatsApp campaign' });
+    }
+  }
+
+  static async listCampaigns(req: Request, res: Response): Promise<void> {
+    if (!requireOperator(req, res)) return;
+    const page = Math.max(1, Number.parseInt(String(req.query.page || '1'), 10) || 1);
+    const limit = Math.min(
+      100,
+      Math.max(1, Number.parseInt(String(req.query.limit || '20'), 10) || 20),
+    );
+    try {
+      res.json({
+        success: true,
+        ...(await listAadhaarWhatsAppCampaigns(operatorFromRequest(req), page, limit)),
+      });
+    } catch (error) {
+      logger.error('List Aadhaar WhatsApp campaigns failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      res.status(500).json({ success: false, error: 'Failed to load Aadhaar WhatsApp campaigns' });
+    }
+  }
+
+  static async getCampaign(req: Request, res: Response): Promise<void> {
+    if (!requireOperator(req, res)) return;
+    try {
+      res.json({
+        success: true,
+        data: await getAadhaarWhatsAppCampaign(req.params.campaignId, operatorFromRequest(req)),
+      });
+    } catch (error) {
+      if (error instanceof AadhaarFollowUpWhatsAppError) {
+        res.status(error.statusCode).json({ success: false, error: error.message });
+        return;
+      }
+      logger.error('Get Aadhaar WhatsApp campaign failed', {
+        campaignId: req.params.campaignId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      res.status(500).json({ success: false, error: 'Failed to load Aadhaar WhatsApp campaign' });
+    }
+  }
+
   static async send(req: Request, res: Response): Promise<void> {
     if (!requireOperator(req, res)) return;
-    const { templateId, variables, idempotencyKey, allowPendingResend } = req.body || {};
+    const {
+      templateId,
+      variables,
+      idempotencyKey,
+      campaignId,
+      expectedPhone,
+    } = req.body || {};
     if (
       typeof templateId !== 'string' ||
       !templateId.trim() ||
       templateId.length > 200 ||
       !isStringRecord(variables) ||
-      (allowPendingResend !== undefined && typeof allowPendingResend !== 'boolean') ||
       typeof idempotencyKey !== 'string' ||
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(idempotencyKey)
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(idempotencyKey) ||
+      (campaignId !== undefined &&
+        (typeof campaignId !== 'string' ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(campaignId))) ||
+      (expectedPhone !== undefined &&
+        (typeof expectedPhone !== 'string' || !/^[1-9]\d{7,14}$/.test(expectedPhone)))
     ) {
       res.status(400).json({ success: false, error: 'Invalid Aadhaar WhatsApp request' });
       return;
@@ -183,7 +290,8 @@ export class AadhaarFollowUpWhatsAppController {
         templateId: templateId.trim(),
         variables,
         idempotencyKey,
-        allowPendingResend,
+        campaignId,
+        expectedPhone,
         operator: operatorFromRequest(req),
       });
       res.status(202).json({ success: true, data: result });
@@ -205,7 +313,7 @@ export class AadhaarFollowUpWhatsAppController {
 
   static async sendBulk(req: Request, res: Response): Promise<void> {
     if (!requireOperator(req, res)) return;
-    const { userIds, expectedPhones, templateId, batchId } = req.body || {};
+    const { userIds, expectedPhones, templateId, batchId, campaignId } = req.body || {};
     if (
       !Array.isArray(userIds) ||
       userIds.length < 1 ||
@@ -215,7 +323,9 @@ export class AadhaarFollowUpWhatsAppController {
       !templateId.trim() ||
       templateId.length > 200 ||
       typeof batchId !== 'string' ||
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(batchId)
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(batchId) ||
+      typeof campaignId !== 'string' ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(campaignId)
     ) {
       res.status(400).json({ success: false, error: 'Invalid Aadhaar WhatsApp bulk request' });
       return;
@@ -235,6 +345,7 @@ export class AadhaarFollowUpWhatsAppController {
         expectedPhones,
         templateId: templateId.trim(),
         batchId,
+        campaignId,
         operator: operatorFromRequest(req),
       });
       res.status(202).json({ success: true, data: result });

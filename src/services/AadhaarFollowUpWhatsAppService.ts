@@ -4,6 +4,10 @@ import { env } from '../config/env';
 import logger from '../config/logger';
 import { AadhaarKycAssignment } from '../models/AadhaarKycAssignment';
 import {
+  AadhaarWhatsAppCampaign,
+  type AadhaarWhatsAppCampaignRecipientStatus,
+} from '../models/AadhaarWhatsAppCampaign';
+import {
   AadhaarFollowUpWhatsAppNotification,
   type AadhaarFollowUpWhatsAppNotificationDocument,
   type AadhaarWhatsAppDeliveryStatus,
@@ -71,6 +75,7 @@ type AadhaarNotificationRecord = Pick<
   | 'templateName'
   | 'templateLanguage'
   | 'dialogIdempotencyKey'
+  | 'campaignId'
   | 'sentBy'
   | 'dilogMessageId'
   | 'metaMessageId'
@@ -258,6 +263,7 @@ function serializeNotification(record: AadhaarNotificationRecord) {
     templateId: record.templateId,
     templateName: record.templateName,
     templateLanguage: record.templateLanguage,
+    campaignId: record.campaignId || null,
     sentBy: record.sentBy,
     dilogMessageId: record.dilogMessageId || null,
     metaMessageId: record.metaMessageId || null,
@@ -327,10 +333,210 @@ type SendAadhaarWhatsAppInput = {
   templateId: string;
   variables: Record<string, string>;
   idempotencyKey: string;
-  allowPendingResend?: boolean;
+  campaignId?: string;
   expectedPhone?: string;
   operator: AadhaarFollowUpOperator;
 };
+
+type AadhaarCampaignRecipientInput = {
+  userId: string;
+  userName: string;
+  phoneNumber: string;
+};
+
+async function updateCampaignRecipient(
+  campaignId: string | undefined,
+  userId: string,
+  status: AadhaarWhatsAppCampaignRecipientStatus,
+  details: { notificationId?: string; failureReason?: string; submittedAt?: Date } = {},
+): Promise<void> {
+  if (!campaignId) return;
+  const set: Record<string, unknown> = {
+    'recipients.$.status': status,
+  };
+  if (details.notificationId !== undefined) {
+    set['recipients.$.notificationId'] = details.notificationId;
+  }
+  if (details.failureReason !== undefined) {
+    set['recipients.$.failureReason'] = details.failureReason;
+  }
+  if (details.submittedAt !== undefined) {
+    set['recipients.$.submittedAt'] = details.submittedAt;
+  }
+  await AadhaarWhatsAppCampaign.updateOne(
+    { campaignId, 'recipients.userId': userId },
+    { $set: set },
+  );
+}
+
+export async function createAadhaarWhatsAppCampaign(input: {
+  campaignId: string;
+  templateId: string;
+  recipients: AadhaarCampaignRecipientInput[];
+  operator: AadhaarFollowUpOperator;
+}) {
+  assertOperationsAccess(input.operator);
+  if (
+    !input.recipients.length ||
+    input.recipients.length > 10000 ||
+    new Set(input.recipients.map(({ userId }) => userId)).size !== input.recipients.length ||
+    input.recipients.some(
+      ({ userId, userName, phoneNumber }) =>
+        !userId.trim() ||
+        userId.length > 200 ||
+        !userName.trim() ||
+        userName.length > 200 ||
+        !/^[1-9]\d{7,14}$/.test(phoneNumber),
+    )
+  ) {
+    throw new AadhaarFollowUpWhatsAppError('Invalid Aadhaar WhatsApp campaign recipients', 400);
+  }
+
+  const existing = await AadhaarWhatsAppCampaign.findOne({ campaignId: input.campaignId }).lean();
+  if (existing) {
+    if (existing.createdBy.userId !== input.operator.userId) {
+      throw new AadhaarFollowUpWhatsAppError('Campaign ID is already in use', 409);
+    }
+    return serializeCampaign(existing);
+  }
+
+  if (!isAllUsersOperator(input.operator)) {
+    const assignments = await AadhaarKycAssignment.find({
+      userId: { $in: input.recipients.map(({ userId }) => userId) },
+    })
+      .select('userId assignedToUserId')
+      .lean();
+    const assignedToOperator = new Set(
+      assignments
+        .filter((assignment) => assignment.assignedToUserId === input.operator.userId)
+        .map((assignment) => assignment.userId),
+    );
+    if (input.recipients.some(({ userId }) => !assignedToOperator.has(userId))) {
+      throw new AadhaarFollowUpWhatsAppError(
+        'One or more selected Aadhaar follow-ups are not assigned to you',
+        403,
+      );
+    }
+  }
+
+  const template = await getApprovedAadhaarWhatsAppTemplate(input.templateId);
+  const campaign = await AadhaarWhatsAppCampaign.create({
+    campaignId: input.campaignId,
+    templateId: template.id,
+    templateName: template.metaTemplateName,
+    templateLanguage: template.language,
+    createdBy: {
+      userId: input.operator.userId,
+      name: input.operator.name,
+      email: input.operator.email,
+    },
+    recipients: input.recipients.map((recipient) => ({
+      ...recipient,
+      status: 'pending',
+    })),
+  });
+  return serializeCampaign(campaign.toObject());
+}
+
+function campaignRecipientCounts(recipients: Array<{ status: string }>) {
+  return {
+    total: recipients.length,
+    accepted: recipients.filter(({ status }) =>
+      ['accepted', 'sent', 'delivered', 'read'].includes(status),
+    ).length,
+    failed: recipients.filter(({ status }) => status === 'failed').length,
+    unknown: recipients.filter(({ status }) => status === 'unknown').length,
+    pending: recipients.filter(({ status }) => ['pending', 'sending'].includes(status)).length,
+    delivered: recipients.filter(({ status }) =>
+      ['delivered', 'read'].includes(status),
+    ).length,
+  };
+}
+
+function serializeCampaign(
+  campaign: {
+    campaignId: string;
+    templateId: string;
+    templateName: string;
+    templateLanguage: string;
+    createdBy: { userId: string; name: string; email: string };
+    createdAt: Date;
+    updatedAt: Date;
+    recipients: Array<{
+      userId: string;
+      userName: string;
+      phoneNumber: string;
+      status: string;
+      notificationId?: string;
+      failureReason?: string;
+      submittedAt?: Date;
+    }>;
+  },
+  includeRecipients = false,
+) {
+  return {
+    id: campaign.campaignId,
+    templateId: campaign.templateId,
+    templateName: campaign.templateName,
+    templateLanguage: campaign.templateLanguage,
+    createdBy: campaign.createdBy,
+    createdAt: campaign.createdAt,
+    updatedAt: campaign.updatedAt,
+    counts: campaignRecipientCounts(campaign.recipients),
+    ...(includeRecipients
+      ? {
+          recipients: campaign.recipients.map((recipient) => ({
+            userId: recipient.userId,
+            userName: recipient.userName,
+            phoneNumber: recipient.phoneNumber,
+            status: recipient.status,
+            notificationId: recipient.notificationId || null,
+            failureReason: recipient.failureReason || null,
+            submittedAt: recipient.submittedAt || null,
+          })),
+        }
+      : {}),
+  };
+}
+
+export async function listAadhaarWhatsAppCampaigns(
+  operator: AadhaarFollowUpOperator,
+  page = 1,
+  limit = 20,
+) {
+  assertOperationsAccess(operator);
+  const filter = isAllUsersOperator(operator)
+    ? {}
+    : { 'createdBy.userId': operator.userId };
+  const [campaigns, total] = await Promise.all([
+    AadhaarWhatsAppCampaign.find(filter)
+      .select(
+        'campaignId templateId templateName templateLanguage createdBy createdAt updatedAt recipients.status',
+      )
+      .sort({ createdAt: -1 })
+      .skip((page - 1) * limit)
+      .limit(limit)
+      .lean(),
+    AadhaarWhatsAppCampaign.countDocuments(filter),
+  ]);
+  return {
+    data: campaigns.map((campaign) => serializeCampaign(campaign)),
+    pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+  };
+}
+
+export async function getAadhaarWhatsAppCampaign(
+  campaignId: string,
+  operator: AadhaarFollowUpOperator,
+) {
+  assertOperationsAccess(operator);
+  const campaign = await AadhaarWhatsAppCampaign.findOne({ campaignId }).lean();
+  if (!campaign) throw new AadhaarFollowUpWhatsAppError('Campaign not found', 404);
+  if (!isAllUsersOperator(operator) && campaign.createdBy.userId !== operator.userId) {
+    throw new AadhaarFollowUpWhatsAppError('Campaign not found', 404);
+  }
+  return serializeCampaign(campaign, true);
+}
 
 type AadhaarWhatsAppTemplate = Awaited<ReturnType<typeof getApprovedAadhaarWhatsAppTemplate>>;
 
@@ -391,14 +597,12 @@ async function sendAadhaarWhatsAppNotificationWithTemplate(
   }).lean();
   if (active) {
     const canExplicitlyResend =
-      input.allowPendingResend === true &&
       active.sendStatus === 'accepted' &&
-      active.deliveryStatus === 'sent' &&
-      Boolean(active.dilogMessageId);
+      active.deliveryStatus === 'sent';
     if (!canExplicitlyResend) {
       throw new AadhaarFollowUpWhatsAppError(
         active.deliveryStatus === 'sent'
-          ? 'The previous message was sent but delivery is unconfirmed. Refresh its status before trying again.'
+          ? 'The previous message status is inconsistent. Refresh history before trying again.'
           : 'A previous WhatsApp notification is still sending or awaiting a delivery result',
         409,
       );
@@ -441,6 +645,7 @@ async function sendAadhaarWhatsAppNotificationWithTemplate(
       },
       idempotencyKey: input.idempotencyKey,
       dialogIdempotencyKey,
+      campaignId: input.campaignId,
       sendStatus: 'sending',
       deliveryStatus: 'pending',
       active: true,
@@ -533,7 +738,60 @@ export async function sendAadhaarWhatsAppNotification(
   notification: ReturnType<typeof serializeNotification>;
   duplicate: boolean;
 }> {
-  return sendAadhaarWhatsAppNotificationWithTemplate(input);
+  try {
+    let sendInput = input;
+    if (input.campaignId) {
+      const campaign = await AadhaarWhatsAppCampaign.findOne({
+        campaignId: input.campaignId,
+        'recipients.userId': input.userId,
+      })
+        .select('recipients.userId recipients.phoneNumber')
+        .lean();
+      const campaignRecipient = campaign?.recipients.find(
+        (recipient: { userId: string }) => recipient.userId === input.userId,
+      );
+      if (!campaignRecipient) {
+        throw new AadhaarFollowUpWhatsAppError('Campaign recipient was not found', 404);
+      }
+      if (input.expectedPhone && input.expectedPhone !== campaignRecipient.phoneNumber) {
+        throw new AadhaarFollowUpWhatsAppError(
+          'The expected phone number does not match this campaign recipient',
+          409,
+        );
+      }
+      sendInput = { ...input, expectedPhone: input.expectedPhone || campaignRecipient.phoneNumber };
+      await updateCampaignRecipient(input.campaignId, input.userId, 'sending');
+    }
+
+    const result = await sendAadhaarWhatsAppNotificationWithTemplate(sendInput);
+    await updateCampaignRecipient(
+      input.campaignId,
+      input.userId,
+      result.notification.sendStatus === 'accepted'
+        ? result.notification.deliveryStatus === 'sent'
+          ? 'sent'
+          : 'accepted'
+        : result.notification.sendStatus === 'failed'
+          ? 'failed'
+          : 'unknown',
+      {
+        notificationId: result.notification.id,
+        failureReason: result.notification.failureReason || undefined,
+        submittedAt: new Date(result.notification.submittedAt),
+      },
+    );
+    return result;
+  } catch (error) {
+    await updateCampaignRecipient(
+      input.campaignId,
+      input.userId,
+      error instanceof AadhaarFollowUpWhatsAppError ? 'failed' : 'unknown',
+      {
+        failureReason: error instanceof Error ? error.message : String(error),
+      },
+    );
+    throw error;
+  }
 }
 
 function bulkRecipientIdempotencyKey(batchId: string, userId: string): string {
@@ -553,6 +811,7 @@ export async function sendAadhaarWhatsAppNotificationsBulk(input: {
   expectedPhones: Record<string, string>;
   templateId: string;
   batchId: string;
+  campaignId?: string;
   operator: AadhaarFollowUpOperator;
 }): Promise<{
   batchId: string;
@@ -584,6 +843,37 @@ export async function sendAadhaarWhatsAppNotificationsBulk(input: {
   }
   assertDialogSendConfiguration();
   const template = await getApprovedAadhaarWhatsAppTemplate(input.templateId);
+  let campaignPhones = new Map<string, string>();
+  if (input.campaignId) {
+    const campaign = await AadhaarWhatsAppCampaign.findOne({
+      campaignId: input.campaignId,
+      templateId: input.templateId,
+    })
+      .select('campaignId')
+      .lean();
+    if (!campaign) {
+      throw new AadhaarFollowUpWhatsAppError('Campaign was not found for this template', 404);
+    }
+    const campaignRecipients = await AadhaarWhatsAppCampaign.findOne({
+      campaignId: input.campaignId,
+      recipients: {
+        $elemMatch: { userId: { $in: input.userIds } },
+      },
+    })
+      .select('recipients.userId recipients.phoneNumber')
+      .lean();
+    campaignPhones = new Map(
+      (campaignRecipients?.recipients || []).map(
+        (recipient: { userId: string; phoneNumber: string }) => [
+          recipient.userId,
+          recipient.phoneNumber,
+        ],
+      ),
+    );
+    if (input.userIds.some((userId) => !campaignPhones.has(userId))) {
+      throw new AadhaarFollowUpWhatsAppError('Batch contains users outside this campaign', 400);
+    }
+  }
   const definitions = templateVariableDefinitions(template);
   if (definitions.some(({ name }) => !isAutomaticallyResolvedVariable(name, definitions.length))) {
     throw new AadhaarFollowUpWhatsAppError(
@@ -605,13 +895,26 @@ export async function sendAadhaarWhatsAppNotificationsBulk(input: {
       const index = nextIndex++;
       if (index >= input.userIds.length) return;
       const userId = input.userIds[index];
+      if (
+        input.campaignId &&
+        campaignPhones.get(userId) !== input.expectedPhones[userId]
+      ) {
+        const error = 'The expected phone number does not match this campaign recipient';
+        results[index] = { userId, status: 'failed', error };
+        await updateCampaignRecipient(input.campaignId, userId, 'failed', {
+          failureReason: error,
+        });
+        continue;
+      }
       try {
+        await updateCampaignRecipient(input.campaignId, userId, 'sending');
         const result = await sendAadhaarWhatsAppNotificationWithTemplate(
           {
             userId,
             templateId: input.templateId,
             variables: {},
             idempotencyKey: bulkRecipientIdempotencyKey(input.batchId, userId),
+            campaignId: input.campaignId,
             expectedPhone: input.expectedPhones[userId],
             operator: input.operator,
           },
@@ -633,6 +936,20 @@ export async function sendAadhaarWhatsAppNotificationsBulk(input: {
               ? { error: 'This notification is still sending; check its history before retrying' }
               : {}),
         };
+        await updateCampaignRecipient(
+          input.campaignId,
+          userId,
+          results[index].status === 'accepted'
+            ? result.notification.deliveryStatus === 'sent'
+              ? 'sent'
+              : 'accepted'
+            : results[index].status,
+          {
+            notificationId: result.notification.id,
+            failureReason: result.notification.failureReason || undefined,
+            submittedAt: new Date(result.notification.submittedAt),
+          },
+        );
       } catch (error) {
         const knownError = error instanceof AadhaarFollowUpWhatsAppError;
         logger.warn('Aadhaar WhatsApp bulk recipient failed', {
@@ -647,6 +964,12 @@ export async function sendAadhaarWhatsAppNotificationsBulk(input: {
             ? error.message
             : 'The send outcome could not be confirmed; check notification history before retrying',
         };
+        await updateCampaignRecipient(
+          input.campaignId,
+          userId,
+          knownError ? 'failed' : 'unknown',
+          { failureReason: results[index].error },
+        );
       }
     }
   };
@@ -798,7 +1121,7 @@ export async function processDilogWhatsAppWebhook(payload: DilogWebhookPayload):
   const notification = await AadhaarFollowUpWhatsAppNotification.findOne({
     dialogIdempotencyKey: data.idempotencyKey,
   })
-    .select('_id')
+    .select('_id userId campaignId')
     .lean();
   if (!notification) return false;
 
@@ -853,6 +1176,29 @@ export async function processDilogWhatsAppWebhook(payload: DilogWebhookPayload):
       $addToSet: { processedWebhookEvents: eventKey },
     },
   );
+  if (result.modifiedCount === 1 && notification.campaignId) {
+    const campaignStatus: AadhaarWhatsAppCampaignRecipientStatus =
+      event === 'message.sent'
+        ? 'sent'
+        : event === 'message.delivered'
+          ? 'delivered'
+          : event === 'message.read'
+            ? 'read'
+            : event === 'message.failed'
+              ? 'failed'
+              : 'accepted';
+    await updateCampaignRecipient(
+      notification.campaignId,
+      notification.userId,
+      campaignStatus,
+      {
+        failureReason:
+          event === 'message.failed'
+            ? String(data.errorMessage || 'Dilog reported message delivery failure').slice(0, 1000)
+            : undefined,
+      },
+    );
+  }
   return result.modifiedCount === 1;
 }
 

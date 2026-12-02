@@ -15,7 +15,8 @@ const MAX_LIST_LIMIT = 100;
 type NotificationEventType =
   | 'aadhaar_verification_failed'
   | 'aadhaar_verification_under_review'
-  | 'task_posted';
+  | 'task_posted'
+  | 'customer_booking_cancelled';
 
 type NotificationEventPayload = {
   type: NotificationEventType;
@@ -29,6 +30,12 @@ type NotificationEventPayload = {
   sessionId?: string;
   taskId?: string;
   taskTitle?: string;
+  bookingOrderId?: string;
+  customerUid?: string;
+  cancellationReason?: string;
+  refundFollowUpStatus?: 'not_required' | 'initiated' | 'pending_admin';
+  refundAmount?: string;
+  refundError?: string;
   occurredAt?: string;
 };
 
@@ -55,6 +62,42 @@ function buildNotificationPayload(event: NotificationEventPayload) {
     };
   }
 
+  if (event.type === 'customer_booking_cancelled') {
+    const taskTitle = event.taskTitle || 'Booking';
+    const orderLabel = event.bookingOrderId ? ` (${event.bookingOrderId})` : '';
+    if (event.refundFollowUpStatus === 'pending_admin') {
+      const amount = event.refundAmount ? ` Expected refund: ₹${event.refundAmount}.` : '';
+      return {
+        title: 'Refund needs admin review',
+        message:
+          `${taskTitle} was cancelled by the customer. Automatic refund failed or could not be confirmed.` +
+          `${amount} Verify payment before reprocessing${orderLabel}.`,
+        linkUrl: event.taskId
+          ? `/tasks/${encodeURIComponent(event.taskId)}`
+          : '/payments/refunds',
+      };
+    }
+
+    if (event.refundFollowUpStatus === 'initiated') {
+      const amount = event.refundAmount ? ` for ₹${event.refundAmount}` : '';
+      return {
+        title: 'Customer cancellation — refund initiated',
+        message: `${taskTitle} was cancelled by the customer. Refund initiated${amount}${orderLabel}.`,
+        linkUrl: event.taskId
+          ? `/tasks/${encodeURIComponent(event.taskId)}`
+          : '/payments/refunds',
+      };
+    }
+
+    return {
+      title: 'Customer cancelled booking',
+      message: `${taskTitle} was cancelled by the customer. No paid refund was required${orderLabel}.`,
+      linkUrl: event.taskId
+        ? `/tasks/${encodeURIComponent(event.taskId)}`
+        : '/payments/refunds',
+    };
+  }
+
   return {
     title: 'Task posted',
     message: event.taskTitle
@@ -62,6 +105,33 @@ function buildNotificationPayload(event: NotificationEventPayload) {
       : 'A new task has been posted.',
     linkUrl: event.taskId ? `/tasks/${encodeURIComponent(event.taskId)}` : undefined,
   };
+}
+
+async function createCustomerBookingCancellationAdminNotification(
+  payload: NotificationEventPayload,
+): Promise<{ notificationId: string }> {
+  const content = buildNotificationPayload(payload);
+  const notification = await AdminNotification.create({
+    type: 'customer_booking_cancelled',
+    title: content.title,
+    message: content.message,
+    linkUrl: content.linkUrl,
+    dashboardType: DashboardType.MAIN_ADMIN,
+    targetAdminUserIds: [],
+    metadata: {
+      taskId: payload.taskId,
+      taskTitle: payload.taskTitle,
+      bookingOrderId: payload.bookingOrderId,
+      customerUid: payload.customerUid,
+      cancellationReason: payload.cancellationReason,
+      refundFollowUpStatus: payload.refundFollowUpStatus,
+      refundAmount: payload.refundAmount,
+      refundError: payload.refundError,
+      occurredAt: payload.occurredAt || new Date().toISOString(),
+    },
+  });
+
+  return { notificationId: String(notification._id) };
 }
 
 export async function createTaskPostedAdminNotification(
@@ -306,6 +376,7 @@ export class NotificationController {
         'aadhaar_verification_failed',
         'aadhaar_verification_under_review',
         'task_posted',
+        'customer_booking_cancelled',
       ].includes(payload.type)
     ) {
       res.status(400).json({ success: false, error: 'Unsupported event type' });
@@ -344,6 +415,23 @@ export class NotificationController {
             targetAdminUserIds: result.targetAdminUserIds,
           },
         });
+        return;
+      }
+
+      if (payload.type === 'customer_booking_cancelled') {
+        if (!payload.bookingOrderId) {
+          res.status(400).json({ success: false, error: 'Booking order id is required' });
+          return;
+        }
+
+        const result = await createCustomerBookingCancellationAdminNotification(payload);
+        logger.info('Customer booking cancellation notification created for admins', {
+          notificationId: result.notificationId,
+          bookingOrderId: payload.bookingOrderId,
+          taskId: payload.taskId,
+          refundFollowUpStatus: payload.refundFollowUpStatus,
+        });
+        res.json({ success: true, data: result });
         return;
       }
 

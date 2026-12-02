@@ -403,7 +403,11 @@ async function enrichTasksWithPaymentInfo(tasks: any[]): Promise<any[]> {
       isFreeCoupon,
       couponCode: order?.couponCode || null,
       couponDiscount: order?.couponDiscount || null,
-      paymentType: isFreeCoupon ? 'free_coupon' : 'paid',
+      paymentType: isFreeCoupon
+        ? 'free_coupon'
+        : task.operationsPaymentStatus === 'pending'
+          ? 'pending'
+          : 'paid',
     };
   });
 }
@@ -514,6 +518,8 @@ export class TaskManagementController {
           assignedToName: 1,
           bookingSource: 1,
           bookingOrderId: 1,
+          operationsCreated: 1,
+          operationsPaymentStatus: 1,
           hourlyHelper: 1,
           location: 1,
           address: 1,
@@ -605,7 +611,9 @@ export class TaskManagementController {
         // A work without a resolvable customer profile cannot be shown as a
         // customer work. Keep it available to operations under the team filter.
         const isTeamPosted =
-          !customerProfile || isPhoneInExclusionList(customerPhone, excludedPhones);
+          typeof t.isTeamPosted === 'boolean'
+            ? t.isTeamPosted
+            : !customerProfile || isPhoneInExclusionList(customerPhone, excludedPhones);
 
         const isHourly = isHourlyTask(t);
         let paymentAmount = typeof t.budget === 'number' ? t.budget : Number(t.budget?.amount ?? t.budgetValue ?? 0);
@@ -658,7 +666,11 @@ export class TaskManagementController {
           isHourly,
           paymentAmount,
           isFreeCoupon,
-          paymentType: isFreeCoupon ? 'free_coupon' : 'paid',
+          paymentType: isFreeCoupon
+            ? 'free_coupon'
+            : t.operationsPaymentStatus === 'pending'
+              ? 'pending'
+              : 'paid',
           couponCode: redeemedCouponMap.get(taskId.toLowerCase())?.couponCode || order?.couponCode || null,
           couponDiscount:
             redeemedCouponMap.get(taskId.toLowerCase())?.discountAmount ?? order?.couponDiscount ?? null,
@@ -1184,8 +1196,12 @@ export class TaskManagementController {
       if (paymentType && paymentType !== 'all') {
         if (paymentType === 'free_coupon') {
           filtered = filtered.filter((t) => t.isFreeCoupon === true);
+        } else if (paymentType === 'pending') {
+          filtered = filtered.filter((t) => t.operationsPaymentStatus === 'pending');
         } else if (paymentType === 'paid') {
-          filtered = filtered.filter((t) => t.isFreeCoupon !== true);
+          filtered = filtered.filter(
+            (t) => t.isFreeCoupon !== true && t.operationsPaymentStatus !== 'pending',
+          );
         }
       }
 
@@ -1362,9 +1378,10 @@ export class TaskManagementController {
         normalizedTask.customer?.phone ||
         '';
       const isTeamPosted =
-        normalizedTask.isTeamPosted === true ||
-        normalizedTask.postedBy === 'team' ||
-        isPhoneInExclusionList(posterPhone, emailSettings.excludedPhones);
+        typeof normalizedTask.isTeamPosted === 'boolean'
+          ? normalizedTask.isTeamPosted
+          : normalizedTask.postedBy === 'team' ||
+            isPhoneInExclusionList(posterPhone, emailSettings.excludedPhones);
 
       // Merge only the fields each enrichment adds, keeping normalizedTask as the base
       // so that assignment fields (assigneeId, assigneeName, etc.) are never overwritten
