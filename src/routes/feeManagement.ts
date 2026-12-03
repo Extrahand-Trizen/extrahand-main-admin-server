@@ -6,6 +6,16 @@ import { auditMiddleware } from '../middleware/audit';
 const router = Router();
 
 router.use(verifyAuth, requireOperationsAdminOrSuperAdmin);
+router.get(
+  '/cancellation-policy/categories',
+  FeeManagementController.listCancellationCategories,
+);
+router.get('/cancellation-policy', FeeManagementController.getCancellationPolicy);
+router.put(
+  '/cancellation-policy',
+  auditMiddleware('fee.cancellation_policy_updated', 'cancellation_policy', () => 'active'),
+  FeeManagementController.updateCancellationPolicy,
+);
 router.get('/categories', FeeManagementController.list);
 router.put(
   '/categories/:categoryKey',

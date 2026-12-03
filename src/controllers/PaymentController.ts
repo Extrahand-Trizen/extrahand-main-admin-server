@@ -4,6 +4,7 @@ import { paymentServiceClient } from '../services/PaymentServiceClient';
 import { userServiceClient } from '../services/UserServiceClient';
 import { taskServiceClient } from '../services/TaskServiceClient';
 import { Profile } from '../models/Profile';
+import { AdminUser } from '../models/AdminUser';
 import { Task } from '../models/Task';
 import { enrichEntities } from '../utils/enrichment';
 import { getClientSafeStatus } from '../utils/upstreamHttp';
@@ -322,6 +323,118 @@ export class PaymentController {
       res.status(getClientSafeStatus(error)).json({
         success: false,
         error: error.response?.data?.error || 'Failed to get refund details',
+      });
+    }
+  }
+
+  static async listRefundFollowUps(req: Request, res: Response): Promise<void> {
+    try {
+      const search = typeof req.query.q === 'string' ? req.query.q.trim() : undefined;
+      const rawPostedBy = req.query.postedBy;
+      let postedBy: 'customer' | 'team_member' | undefined;
+      if (rawPostedBy !== undefined) {
+        if (
+          typeof rawPostedBy !== 'string' ||
+          (rawPostedBy !== 'customer' && rawPostedBy !== 'team_member')
+        ) {
+          res.status(400).json({
+            success: false,
+            error: 'postedBy must be customer or team_member',
+          });
+          return;
+        }
+        postedBy = rawPostedBy;
+      }
+
+      const rawLimit = Number(req.query.limit);
+      const rawOffset = Number(req.query.offset);
+      const limit = Number.isFinite(rawLimit)
+        ? Math.min(Math.max(Math.floor(rawLimit), 1), 100)
+        : 20;
+      const offset = Number.isFinite(rawOffset) ? Math.max(Math.floor(rawOffset), 0) : 0;
+      const result = await taskServiceClient.listPendingRefundFollowUps({
+        q: search || undefined,
+        postedBy,
+        limit,
+        offset,
+      });
+      const total = Number(result?.pagination?.total);
+      if (!Array.isArray(result?.data) || !Number.isFinite(total)) {
+        throw new Error('Task service returned an invalid pending refund follow-up response');
+      }
+      const teamMemberIds = Array.from(
+        new Set<string>(
+          (result.data as any[])
+            .map((row: any): string => String(row.teamMemberId || '').trim())
+            .filter(Boolean),
+        ),
+      );
+      const customerIds = Array.from(
+        new Set<string>(
+          (result.data as any[])
+            .map((row: any): string => String(row.customerUid || '').trim())
+            .filter(Boolean),
+        ),
+      );
+      const teamMembers =
+        teamMemberIds.length > 0
+          ? await AdminUser.find({ userId: { $in: teamMemberIds } })
+              .select('userId name')
+              .lean()
+          : [];
+      const teamMemberNames = new Map(
+        teamMembers.map((teamMember) => [teamMember.userId, teamMember.name]),
+      );
+      const customerProfiles = customerIds.length > 0
+        ? await Profile.find({
+            $or: [
+              { uid: { $in: customerIds } },
+              {
+                _id: {
+                  $in: customerIds.filter((id: string) => /^[\da-f]{24}$/i.test(id)),
+                },
+              },
+            ],
+          })
+            .select('uid name phone mobile phoneNumber')
+            .lean()
+        : [];
+      const customerNames = new Map<string, string>();
+      const customerPhones = new Map<string, string>();
+      customerProfiles.forEach((profile: any) => {
+        if (profile.uid && profile.name) customerNames.set(String(profile.uid), profile.name);
+        if (profile._id && profile.name) customerNames.set(String(profile._id), profile.name);
+        const phone = profile.phoneNumber || profile.phone || profile.mobile;
+        if (phone && profile.uid) customerPhones.set(String(profile.uid), String(phone));
+        if (phone && profile._id) customerPhones.set(String(profile._id), String(phone));
+      });
+
+      res.json({
+        success: true,
+        data: result.data.map((row: any) => ({
+          ...row,
+          customerName: row.customerName || (row.customerUid
+            ? customerNames.get(String(row.customerUid))
+            : undefined),
+          customerPhone: row.customerPhone || (row.customerUid
+            ? customerPhones.get(String(row.customerUid))
+            : undefined),
+          teamMemberName: row.teamMemberId
+            ? teamMemberNames.get(String(row.teamMemberId))
+            : undefined,
+        })),
+        pagination: {
+          page: Math.floor(offset / limit) + 1,
+          limit,
+          total,
+          pages: Math.ceil(total / limit),
+        },
+      });
+    } catch (error: any) {
+      logger.error('List pending refund follow-ups error:', error);
+      res.status(getClientSafeStatus(error)).json({
+        success: false,
+        error: error.response?.data?.error || 'Failed to list pending refund follow-ups',
       });
     }
   }

@@ -56,6 +56,12 @@ router.get(
 );
 
 router.get(
+  '/refund-follow-ups',
+  requirePermission(`${Resource.PAYMENT}.${Action.LIST}`),
+  PaymentController.listRefundFollowUps
+);
+
+router.get(
   '/refunds/:id',
   requirePermission(`${Resource.PAYMENT}.${Action.LIST}`),
   PaymentController.getRefundById

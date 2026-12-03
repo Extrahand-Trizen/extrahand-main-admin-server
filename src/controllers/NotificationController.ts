@@ -72,9 +72,7 @@ function buildNotificationPayload(event: NotificationEventPayload) {
         message:
           `${taskTitle} was cancelled by the customer. Automatic refund failed or could not be confirmed.` +
           `${amount} Verify payment before reprocessing${orderLabel}.`,
-        linkUrl: event.taskId
-          ? `/tasks/${encodeURIComponent(event.taskId)}`
-          : '/payments/refunds',
+        linkUrl: '/payments/pending-refunds',
       };
     }
 

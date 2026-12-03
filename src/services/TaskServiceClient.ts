@@ -160,6 +160,19 @@ export class TaskServiceClient {
     return response.data;
   }
 
+  async listPendingRefundFollowUps(params: {
+    q?: string;
+    postedBy?: 'customer' | 'team_member';
+    limit: number;
+    offset: number;
+  }): Promise<any> {
+    const response = await this.client.get(
+      '/api/v1/bookings/internal/refund-follow-ups',
+      { params },
+    );
+    return response.data;
+  }
+
   async createOperationsBooking(payload: {
     customerProfileId: string;
     addressRef?: string;
