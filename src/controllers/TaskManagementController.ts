@@ -92,6 +92,24 @@ function normalizeTask(task: any): any {
   };
 }
 
+async function loadOptionalTaskDetail<T>(
+  taskId: string,
+  enrichment: string,
+  load: () => Promise<T>,
+  fallback: T,
+): Promise<T> {
+  try {
+    return await load();
+  } catch (error) {
+    logger.warn('Task detail enrichment failed; returning task without optional data', {
+      taskId,
+      enrichment,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return fallback;
+  }
+}
+
 function getTaskScheduledStart(task: any): Date | null {
   if (!task?.scheduledDate || task.dateOption === 'flexible') return null;
 
@@ -1357,15 +1375,48 @@ export class TaskManagementController {
       // Previously they ran sequentially which caused 10+ second load times because each
       // awaited the previous (DB query → admin-service DB query → user-service HTTP call).
       const [withAssignedTo, withAssigneeName, customerProfileBatch, emailSettings, couponEnrichedTasks, bookingOrder] = await Promise.all([
-        enrichTasksWithAssignedTo([normalizedTask]),
-        enrichTasksWithAssigneeName([normalizedTask]),
-        requesterId ? userServiceClient.getProfilesBatch([requesterId]) : Promise.resolve(null),
-        getTaskPostedEmailSettings(),
-        enrichTasksWithRedeemedCoupon([normalizedTask]),
+        loadOptionalTaskDetail(
+          taskId,
+          'assigned admin',
+          () => enrichTasksWithAssignedTo([normalizedTask]),
+          [normalizedTask],
+        ),
+        loadOptionalTaskDetail(
+          taskId,
+          'helper name',
+          () => enrichTasksWithAssigneeName([normalizedTask]),
+          [normalizedTask],
+        ),
+        requesterId
+          ? loadOptionalTaskDetail(
+              taskId,
+              'customer profile',
+              () => userServiceClient.getProfilesBatch([requesterId]),
+              null,
+            )
+          : Promise.resolve(null),
+        loadOptionalTaskDetail(
+          taskId,
+          'task poster settings',
+          () => getTaskPostedEmailSettings(),
+          { recipients: [], excludedPhones: [] },
+        ),
+        loadOptionalTaskDetail(
+          taskId,
+          'coupon redemption',
+          () => enrichTasksWithRedeemedCoupon([normalizedTask]),
+          [normalizedTask],
+        ),
         bookingOrderId
-          ? BookingOrder.findOne({ orderId: bookingOrderId })
-              .select('couponCode couponDiscount')
-              .lean()
+          ? loadOptionalTaskDetail(
+              taskId,
+              'booking details',
+              () =>
+                BookingOrder.findOne({ orderId: bookingOrderId })
+                  .select('couponCode couponDiscount')
+                  .lean(),
+              null,
+            )
           : Promise.resolve(null),
       ]);
       const customerProfile = Array.isArray(customerProfileBatch?.profiles)
