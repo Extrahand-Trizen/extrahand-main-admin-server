@@ -199,22 +199,24 @@ async function getVaultKeysForSession(
 ): Promise<Array<{ key: string; label: string }>> {
   const merged = new Map<string, { key: string; label: string }>();
 
-  if (sessionOcr?.frontImageKey) {
-    merged.set(sessionOcr.frontImageKey, {
-      key: sessionOcr.frontImageKey,
-      label: 'Aadhaar front',
-    });
-  }
-  if (sessionOcr?.backImageKey) {
-    merged.set(sessionOcr.backImageKey, {
-      key: sessionOcr.backImageKey,
-      label: 'Aadhaar back',
-    });
-  }
-
   if (verificationId && userId) {
     const prefix = buildVaultSessionPrefix(userId, verificationId);
     const objects = await minioService.listObjectKeys(prefix);
+    const existingKeys = new Set(objects.map((item) => item.key));
+
+    if (sessionOcr?.frontImageKey && existingKeys.has(sessionOcr.frontImageKey)) {
+      merged.set(sessionOcr.frontImageKey, {
+        key: sessionOcr.frontImageKey,
+        label: 'Aadhaar front',
+      });
+    }
+    if (sessionOcr?.backImageKey && existingKeys.has(sessionOcr.backImageKey)) {
+      merged.set(sessionOcr.backImageKey, {
+        key: sessionOcr.backImageKey,
+        label: 'Aadhaar back',
+      });
+    }
+
     for (const item of pickLatestVaultSideKeys(objects)) {
       merged.set(item.key, item);
     }
@@ -255,6 +257,7 @@ async function getAadhaarDocuments(
   if (minioService.isReady) {
     try {
       const sessionProjection = {
+        verification_id: 1,
         'ocr.frontImageKey': 1,
         'ocr.backImageKey': 1,
       };
@@ -302,7 +305,7 @@ async function getAadhaarDocuments(
       if (session?.ocr || (verificationId && !verificationId.startsWith('admin_upload_'))) {
         const keysToSign = await getVaultKeysForSession(
           userId,
-          verificationId,
+          verificationId || String(session?.verification_id || ''),
           session?.ocr,
         );
         if (keysToSign.length > 0) {
@@ -347,6 +350,31 @@ async function getAadhaarDocuments(
       url: String(url || ''),
     }))
     .filter((item: { label: string; url: string }) => item.url);
+}
+
+async function filterRowsWithoutAadhaarImages(rows: any[]): Promise<any[]> {
+  const rowsWithImages: any[] = [];
+  const lookupBatchSize = 10;
+
+  for (let offset = 0; offset < rows.length; offset += lookupBatchSize) {
+    const batch = rows.slice(offset, offset + lookupBatchSize);
+    const results = await Promise.all(
+      batch.map(async (row) => {
+        const adminSessionId = row.isManualUpload ? row.sessionId : undefined;
+        const documents = await getAadhaarDocuments(
+          null,
+          String(row.verificationId || ''),
+          String(row.userId || ''),
+          adminSessionId,
+        );
+        return documents.length > 0 ? row : null;
+      }),
+    );
+
+    rowsWithImages.push(...results.filter(Boolean));
+  }
+
+  return rowsWithImages;
 }
 
 async function buildReviewRows() {
@@ -588,7 +616,7 @@ async function buildReviewRows() {
     };
   });
 
-  return rows;
+  return filterRowsWithoutAadhaarImages(rows);
 }
 
 const REVIEW_ROWS_CACHE_TTL_MS = 30_000;
@@ -799,7 +827,7 @@ async function buildReviewRowsForUserIds(req: Request, userIds: string[]) {
   });
 
   const rows = await Promise.all(rowPromises);
-  return rows;
+  return filterRowsWithoutAadhaarImages(rows);
 }
 
 // ──────────────────────────────────────────────────────────────────────────────

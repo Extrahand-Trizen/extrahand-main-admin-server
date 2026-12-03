@@ -15,8 +15,10 @@ export function shouldShowKycReviewRow(
     .replace(/[\s-]+/g, '_');
   const isClaimed = Boolean(row.claimedBy);
 
+  if (aadhaarStatus === 'expired') return false;
+
   if (reviewStatus === 'all') {
-    return /failed|failure|rejected/.test(aadhaarStatus) || isClaimed;
+    return /failed|failure/.test(aadhaarStatus);
   }
 
   return !IN_PROGRESS_AADHAAR_STATUSES.has(aadhaarStatus) || isClaimed;
