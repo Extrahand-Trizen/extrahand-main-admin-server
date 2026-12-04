@@ -71,14 +71,20 @@ export class OperationsBookingController {
       const paymentReference = String(
         req.body?.paymentReference || req.body?.razorpayPaymentId || '',
       ).trim();
+      const couponApplied = req.body?.couponApplied;
       if (!paymentReference) {
         res.status(400).json({ success: false, error: 'Payment reference is required' });
+        return;
+      }
+      if (couponApplied !== undefined && typeof couponApplied !== 'boolean') {
+        res.status(400).json({ success: false, error: 'couponApplied must be a boolean' });
         return;
       }
       const result = await taskServiceClient.linkOperationsBookingPayment(
         req.params.orderId,
         {
           paymentReference,
+          couponApplied,
           linkedByAdminId: req.admin.userId,
         },
       );

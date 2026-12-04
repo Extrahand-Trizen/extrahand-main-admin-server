@@ -51,12 +51,21 @@ async function toSupportTickets(reports: IssueReportRecord[]) {
             ...(objectIds.length > 0 ? [{ _id: { $in: objectIds } }] : []),
           ],
         })
-          .select('uid name email')
+          .select('uid name email phone mobile phoneNumber')
           .lean()
       : [];
-  const profileById = new Map<string, { name?: string; email?: string }>();
+  const profileById = new Map<
+    string,
+    { name?: string; email?: string; phone?: string; mobile?: string; phoneNumber?: string }
+  >();
   profiles.forEach((profile) => {
-    const details = { name: profile.name, email: profile.email };
+    const details = {
+      name: profile.name,
+      email: profile.email,
+      phone: profile.phone,
+      mobile: profile.mobile,
+      phoneNumber: profile.phoneNumber,
+    };
     if (profile.uid) profileById.set(profile.uid, details);
     if (profile._id) profileById.set(String(profile._id), details);
   });
@@ -68,6 +77,7 @@ async function toSupportTickets(reports: IssueReportRecord[]) {
       _id: String(report._id),
       name: profile?.name || report.userUid || report.userId || 'Customer',
       email: profile?.email || '',
+      phone: profile?.phone || profile?.mobile || profile?.phoneNumber || '',
       subject: report.issueLabel || 'Customer support request',
       message: report.message || '',
       status: normalizeTicketStatus(report.status),
@@ -238,6 +248,42 @@ export class SupportController {
       res.status(getClientSafeStatus(error)).json({
         success: false,
         error: error.response?.data?.error || 'Failed to get support ticket',
+      });
+    }
+  }
+
+  /**
+   * DELETE /api/v1/support/tickets/:ticketId
+   * Permanently delete a customer app support ticket.
+   */
+  static async deleteTicket(req: Request, res: Response): Promise<void> {
+    try {
+      const { ticketId } = req.params;
+      if (!mongoose.Types.ObjectId.isValid(ticketId)) {
+        res.status(404).json({ success: false, error: 'Support ticket not found' });
+        return;
+      }
+
+      const result = await mongoose.connection
+        .collection<IssueReportRecord>('issuereports')
+        .deleteOne({ _id: new mongoose.Types.ObjectId(ticketId) });
+      if (result.deletedCount !== 1) {
+        res.status(404).json({ success: false, error: 'Support ticket not found' });
+        return;
+      }
+
+      await createAuditLog(
+        req,
+        `${Resource.SUPPORT_TICKET}.delete`,
+        Resource.SUPPORT_TICKET,
+        ticketId,
+      );
+      res.json({ success: true });
+    } catch (error: any) {
+      logger.error('Delete support ticket error:', error);
+      res.status(getClientSafeStatus(error)).json({
+        success: false,
+        error: error.response?.data?.error || 'Failed to delete support ticket',
       });
     }
   }

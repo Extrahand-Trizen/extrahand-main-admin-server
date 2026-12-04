@@ -382,7 +382,9 @@ async function enrichTasksWithPaymentInfo(tasks: any[]): Promise<any[]> {
   if (orderIds.length > 0) {
     try {
       const orders = await BookingOrder.find({ orderId: { $in: orderIds } })
-        .select('orderId total totalAfterCoupon couponCode couponDiscount')
+        .select(
+          'orderId total totalAfterCoupon couponCode couponDiscount razorpayPaymentId paymentStatus escrowStatus paidAt',
+        )
         .lean();
       orderMap = new Map(orders.map((o: any) => [String(o.orderId), o]));
     } catch (err) {
@@ -413,19 +415,32 @@ async function enrichTasksWithPaymentInfo(tasks: any[]): Promise<any[]> {
     } else {
       paymentAmount = Number(task?.budget ?? 0);
     }
+    const paymentStatus = order?.paymentStatus || null;
+    const paymentCaptured =
+      paymentStatus === 'captured' || Boolean(order?.paidAt);
 
     return {
       ...task,
       isHourly,
       paymentAmount,
       isFreeCoupon,
+      razorpayPaymentId: order?.razorpayPaymentId || null,
+      paymentStatus,
+      escrowStatus: order?.escrowStatus || null,
+      operationsPaymentStatus: paymentCaptured
+        ? 'paid'
+        : task.operationsPaymentStatus,
       couponCode: order?.couponCode || null,
       couponDiscount: order?.couponDiscount || null,
       paymentType: isFreeCoupon
         ? 'free_coupon'
-        : task.operationsPaymentStatus === 'pending'
-          ? 'pending'
-          : 'paid',
+        : paymentStatus
+          ? paymentCaptured
+            ? 'paid'
+            : 'pending'
+          : task.operationsPaymentStatus === 'pending'
+            ? 'pending'
+            : 'paid',
     };
   });
 }
@@ -570,7 +585,9 @@ export class TaskManagementController {
         TaskAssignment.find({ taskId: { $in: taskIds } }).lean(),
         orderIds.length > 0
           ? BookingOrder.find({ orderId: { $in: orderIds } })
-              .select('orderId total totalAfterCoupon couponCode couponDiscount')
+              .select(
+                'orderId total totalAfterCoupon couponCode couponDiscount razorpayPaymentId paymentStatus escrowStatus paidAt',
+              )
               .lean()
           : Promise.resolve([]),
         userIds.length > 0
@@ -648,6 +665,9 @@ export class TaskManagementController {
             paymentAmount = 0;
           }
         }
+        const paymentStatus = order?.paymentStatus || null;
+        const paymentCaptured =
+          paymentStatus === 'captured' || Boolean(order?.paidAt);
 
         const rawBudget = t?.budget;
         const normalizedBudget =
@@ -684,11 +704,21 @@ export class TaskManagementController {
           isHourly,
           paymentAmount,
           isFreeCoupon,
+          razorpayPaymentId: order?.razorpayPaymentId || null,
+          paymentStatus,
+          escrowStatus: order?.escrowStatus || null,
+          operationsPaymentStatus: paymentCaptured
+            ? 'paid'
+            : t.operationsPaymentStatus,
           paymentType: isFreeCoupon
             ? 'free_coupon'
-            : t.operationsPaymentStatus === 'pending'
-              ? 'pending'
-              : 'paid',
+            : paymentStatus
+              ? paymentCaptured
+                ? 'paid'
+                : 'pending'
+              : t.operationsPaymentStatus === 'pending'
+                ? 'pending'
+                : 'paid',
           couponCode: redeemedCouponMap.get(taskId.toLowerCase())?.couponCode || order?.couponCode || null,
           couponDiscount:
             redeemedCouponMap.get(taskId.toLowerCase())?.discountAmount ?? order?.couponDiscount ?? null,
@@ -1120,6 +1150,7 @@ export class TaskManagementController {
         logger.warn('TaskManagementController: falling back to upstream listTasks', cacheErr);
         allTasks = await fetchTasksForLocalFiltering({});
       }
+      allTasks = await enrichTasksWithPaymentInfo(allTasks);
 
       const now = new Date();
       let filtered = allTasks;
@@ -1413,7 +1444,9 @@ export class TaskManagementController {
               'booking details',
               () =>
                 BookingOrder.findOne({ orderId: bookingOrderId })
-                  .select('couponCode couponDiscount')
+                  .select(
+                    'couponCode couponDiscount razorpayPaymentId paymentStatus escrowStatus paidAt',
+                  )
                   .lean(),
               null,
             )
@@ -1458,6 +1491,18 @@ export class TaskManagementController {
           couponEnrichedTasks[0]?.couponDiscount ??
           null,
         couponRedemption,
+        razorpayPaymentId:
+          bookingOrder?.razorpayPaymentId ||
+          normalizedTask.razorpayPaymentId ||
+          null,
+        paymentStatus:
+          bookingOrder?.paymentStatus ||
+          normalizedTask.paymentStatus ||
+          null,
+        escrowStatus:
+          bookingOrder?.escrowStatus ||
+          normalizedTask.escrowStatus ||
+          null,
         postedBy: isTeamPosted ? 'team' : 'customer',
         isTeamPosted,
         // from enrichTasksWithAssignedTo (CRM admin assignment, not helper)

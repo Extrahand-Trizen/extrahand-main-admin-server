@@ -12,6 +12,10 @@ export interface BookingOrderDocument extends Document {
   totalBeforeCoupon?: number | null;
   totalAfterCoupon?: number | null;
   paymentEscrowId?: string;
+  razorpayPaymentId?: string;
+  paymentStatus?: string | null;
+  escrowStatus?: string | null;
+  paidAt?: Date;
 }
 
 const BookingOrderSchema = new Schema<BookingOrderDocument>(
@@ -27,6 +31,10 @@ const BookingOrderSchema = new Schema<BookingOrderDocument>(
     totalBeforeCoupon: { type: Number, default: null },
     totalAfterCoupon: { type: Number, default: null },
     paymentEscrowId: { type: String },
+    razorpayPaymentId: { type: String },
+    paymentStatus: { type: String },
+    escrowStatus: { type: String },
+    paidAt: { type: Date },
   },
   { collection: 'bookingorders', timestamps: true }
 );

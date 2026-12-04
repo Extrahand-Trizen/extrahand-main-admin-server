@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { SupportController } from '../controllers/SupportController';
-import { verifyAuth, requirePermission } from '../middleware/auth';
+import { verifyAuth, requirePermission, requireSuperAdmin } from '../middleware/auth';
 import { Resource, Action } from '../types/permissions';
 
 const router = Router();
@@ -20,6 +20,8 @@ router.get(
   requirePermission(`${Resource.SUPPORT_TICKET}.${Action.VIEW}`),
   SupportController.getTicket
 );
+
+router.delete('/tickets/:ticketId', requireSuperAdmin, SupportController.deleteTicket);
 
 router.patch(
   '/tickets/:ticketId/status',

@@ -189,6 +189,8 @@ export class TaskServiceClient {
     scheduledTimeStart: string;
     scheduledTimeEnd: string;
     timeSlot: 'morning' | 'midday' | 'afternoon' | 'evening';
+    paymentReference?: string;
+    couponApplied?: boolean;
     razorpayPaymentId?: string;
     checkoutAttemptId: string;
     createdByAdminId: string;
@@ -202,7 +204,11 @@ export class TaskServiceClient {
 
   async linkOperationsBookingPayment(
     orderId: string,
-    payload: { paymentReference: string; linkedByAdminId: string },
+    payload: {
+      paymentReference: string;
+      couponApplied?: boolean;
+      linkedByAdminId: string;
+    },
   ): Promise<any> {
     const response = await this.client.post(
       `/api/v1/bookings/internal/operations/${encodeURIComponent(orderId)}/payment`,
