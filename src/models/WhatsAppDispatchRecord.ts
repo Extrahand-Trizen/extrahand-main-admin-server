@@ -3,6 +3,9 @@ import mongoose, { Document, Schema } from 'mongoose';
 export type WhatsAppDispatchStatus =
   | 'sending'
   | 'queued'
+  | 'sent'
+  | 'delivered'
+  | 'read'
   | 'failed'
   | 'disabled'
   | 'suppressed';
@@ -40,7 +43,7 @@ const WhatsAppDispatchRecordSchema =
       status: {
         type: String,
         required: true,
-        enum: ['sending', 'queued', 'failed', 'disabled', 'suppressed'],
+        enum: ['sending', 'queued', 'sent', 'delivered', 'read', 'failed', 'disabled', 'suppressed'],
       },
       attemptCount: { type: Number, required: true, default: 1 },
       providerEventId: { type: String },

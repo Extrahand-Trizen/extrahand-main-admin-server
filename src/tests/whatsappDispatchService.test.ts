@@ -11,6 +11,7 @@ process.env.DIALOG_API_KEY = 'tdk_live_test-dialog-messages-key';
 
 const {
   dispatchWorkWhatsApp,
+  getWorkWhatsAppDispatchStatuses,
   retryFailedWorkWhatsAppDispatches,
   updateWhatsAppNotificationSettings,
 } = require('../services/WhatsAppDispatchService') as typeof import('../services/WhatsAppDispatchService');
@@ -24,6 +25,7 @@ let sendCount = 0;
 let failNextSend = false;
 let canSendPreference = true;
 let lastPayload: Record<string, unknown> | null = null;
+let dialogDeliveryStatus: 'QUEUED' | 'SENT' | 'DELIVERED' | 'READ' | 'FAILED' = 'SENT';
 
 const savedDescriptors = new Map<object, Map<string, PropertyDescriptor | undefined>>();
 
@@ -56,9 +58,31 @@ function applyUpdate(record: MockRecord, update: MockRecord): MockRecord {
 
 function matchesRecord(record: MockRecord, filter: MockRecord): boolean {
   if (filter._id && record._id !== filter._id) return false;
+  if (filter.taskId && record.taskId !== filter.taskId) return false;
   if (filter.idempotencyKey && record.idempotencyKey !== filter.idempotencyKey) return false;
   if (filter.status && record.status !== filter.status) return false;
   if (filter.attemptCount && Number(record.attemptCount) >= Number((filter.attemptCount as Record<string, number>).$lt)) return false;
+  if (Object.prototype.hasOwnProperty.call(filter, 'providerEventId')) {
+    const cond = filter.providerEventId;
+    if (cond && typeof cond === 'object' && '$exists' in (cond as object)) {
+      const exists = record.providerEventId !== undefined;
+      if (exists !== Boolean((cond as { $exists: boolean }).$exists)) return false;
+    } else if (record.providerEventId !== cond) {
+      return false;
+    }
+  }
+  if (Array.isArray(filter.$or)) {
+    const anyMatch = (filter.$or as MockRecord[]).some((subFilter) => {
+      if (subFilter.updatedAt && typeof subFilter.updatedAt === 'object' && '$lt' in (subFilter.updatedAt as object)) {
+        const threshold = (subFilter.updatedAt as { $lt: Date }).$lt.getTime();
+        const rest = { ...subFilter };
+        delete rest.updatedAt;
+        return matchesRecord(record, rest) && new Date(String(record.updatedAt)).getTime() < threshold;
+      }
+      return matchesRecord(record, subFilter);
+    });
+    if (!anyMatch) return false;
+  }
   return true;
 }
 
@@ -82,11 +106,6 @@ function installMocks(): void {
   replaceMethod(WhatsAppDispatchRecord, 'findOneAndUpdate', (filter: MockRecord, update: MockRecord) => {
     const record = Array.from(records.values()).find((item) => matchesRecord(item, filter));
     if (!record) return { select: () => ({ lean: async () => null }) };
-    if (filter.$or) {
-      const eligible = record.status === 'failed' ||
-        (record.status === 'sending' && new Date(String(record.updatedAt)).getTime() < Date.now() - 300000);
-      if (!eligible) return { select: () => ({ lean: async () => null }) };
-    }
     applyUpdate(record, update);
     record.updatedAt = new Date();
     return { select: () => ({ lean: async () => record }) };
@@ -122,6 +141,28 @@ function installMocks(): void {
     if (url.includes('/notification-preferences/')) {
       return { data: { data: { canSend: canSendPreference } } };
     }
+    if (url.includes('/status')) {
+      const statusPath = url.split('/messages/')[1];
+      const messageId = statusPath.includes('/by-idempotency-key/')
+        ? 'message-found-by-idempotency-key'
+        : decodeURIComponent(statusPath.split('/status')[0]);
+      return {
+        data: {
+          data: {
+            id: messageId,
+            status: dialogDeliveryStatus,
+            metaMessageId: null,
+            errorCode: dialogDeliveryStatus === 'FAILED' ? 'provider_error' : null,
+            errorMessage: dialogDeliveryStatus === 'FAILED' ? 'Provider rejected message' : null,
+            sentAt: dialogDeliveryStatus === 'SENT' ? new Date().toISOString() : null,
+            deliveredAt: null,
+            readAt: null,
+            failedAt: dialogDeliveryStatus === 'FAILED' ? new Date().toISOString() : null,
+            updatedAt: new Date().toISOString(),
+          },
+        },
+      };
+    }
     return { data: { profile: { phone: '9876543210' } } };
   });
   replaceMethod(axios, 'post', async (_url: string, payload: Record<string, unknown>) => {
@@ -131,7 +172,7 @@ function installMocks(): void {
       failNextSend = false;
       throw Object.assign(new Error('provider unavailable'), { response: { status: 503 } });
     }
-    return { status: 202, data: { data: { eventIngestId: `event-${sendCount}` } } };
+    return { status: 202, data: { data: { messageId: `event-${sendCount}` } } };
   });
 }
 
@@ -177,6 +218,16 @@ async function runTests(): Promise<void> {
       'queued',
       'API acceptance is recorded as queued, not delivered',
     );
+    const sentStatuses = await getWorkWhatsAppDispatchStatuses(taskId);
+    assert.equal(
+      sentStatuses.find((status) => status.stage === 'area_rule')?.status,
+      'sent',
+      'Dialog SENT status is reflected in dispatch status',
+    );
+    assert.equal(
+      (Array.from(records.values()).find((record) => record.dispatchStage === 'area_rule'))?.status,
+      'sent',
+    );
     assert.equal((await dispatchWorkWhatsApp({ ...baseInput, stage: 'area_rule' })).duplicateCount, 1);
     assert.equal(sendCount, 1, 'Duplicate stage events must not enqueue a second message');
 
@@ -210,6 +261,55 @@ async function runTests(): Promise<void> {
       (Array.from(records.values()).find((record) =>
         record.dispatchStage === 'all' && record.partnerUid === 'partner-uid'))?.attemptCount,
       2,
+    );
+    dialogDeliveryStatus = 'FAILED';
+    const failedStatuses = await getWorkWhatsAppDispatchStatuses(taskId);
+    assert.equal(
+      failedStatuses.find(
+        (status) => status.stage === 'all' && status.partnerUid === 'partner-uid',
+      )?.status,
+      'failed',
+      'Dialog FAILED status is reflected in dispatch status',
+    );
+    assert.equal(
+      failedStatuses.find(
+        (status) => status.stage === 'all' && status.partnerUid === 'partner-uid',
+      )?.lastError,
+      'Provider rejected message (provider_error)',
+    );
+
+    const sendCountBeforeRetry = sendCount;
+    await retryFailedWorkWhatsAppDispatches();
+    assert.equal(
+      sendCount,
+      sendCountBeforeRetry,
+      'Dialog delivery failures with a providerEventId must not be retried by the submission retry worker',
+    );
+    assert.equal(
+      (Array.from(records.values()).find((record) =>
+        record.dispatchStage === 'all' && record.partnerUid === 'partner-uid'))?.status,
+      'failed',
+    );
+
+    await updateWhatsAppNotificationSettings(false, 'admin-user');
+    assert.equal(
+      (Array.from(records.values()).find((record) =>
+        record.dispatchStage === 'all' && record.partnerUid === 'partner-uid'))?.status,
+      'failed',
+      'Disabling settings must preserve historical Dialog delivery failures',
+    );
+
+    const areaRuleRecord = Array.from(records.values()).find(
+      (record) => record.dispatchStage === 'area_rule',
+    );
+    assert.ok(areaRuleRecord);
+    areaRuleRecord.status = 'queued';
+    delete areaRuleRecord.providerEventId;
+    const fallbackStatuses = await getWorkWhatsAppDispatchStatuses(taskId);
+    assert.equal(
+      fallbackStatuses.find((status) => status.stage === 'area_rule')?.status,
+      'failed',
+      'Missing Dialog message IDs fall back to idempotency-key status lookup',
     );
 
     console.log('whatsappDispatchService.test.ts: all tests passed');
