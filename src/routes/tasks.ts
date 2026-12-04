@@ -3,6 +3,7 @@ import { TaskManagementController } from '../controllers/TaskManagementControlle
 import { verifyAuth, requirePermission, requireSuperAdmin } from '../middleware/auth';
 import { Resource, Action } from '../types/permissions';
 import { OperationsBookingController } from '../controllers/OperationsBookingController';
+import { RoundRobinTeamSettingsController } from '../controllers/RoundRobinTeamSettingsController';
 
 const router = Router();
 
@@ -14,6 +15,12 @@ router.get(
   '/',
   requirePermission(`${Resource.TASK}.${Action.LIST}`),
   TaskManagementController.listTeamTasks
+);
+
+router.get(
+  '/works-team-members',
+  requirePermission(`${Resource.TASK}.${Action.LIST}`),
+  RoundRobinTeamSettingsController.getWorksTeamMembers,
 );
 
 router.get(

@@ -8,6 +8,21 @@ import {
 } from '../services/RoundRobinTeamSettingsService';
 
 export class RoundRobinTeamSettingsController {
+  static async getWorksTeamMembers(_req: Request, res: Response): Promise<void> {
+    try {
+      const { teamMembers } = await getRoundRobinTeamDetails();
+      res.json({
+        success: true,
+        data: {
+          teamMembers: teamMembers.map(({ userId, name }) => ({ userId, name })),
+        },
+      });
+    } catch (error: any) {
+      logger.error('Get Works team members error', { error });
+      res.status(500).json({ success: false, error: 'Failed to load Works team members' });
+    }
+  }
+
   static async get(req: Request, res: Response): Promise<void> {
     try {
       const data = await getRoundRobinTeamDetails();
