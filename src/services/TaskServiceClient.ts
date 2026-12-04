@@ -163,6 +163,7 @@ export class TaskServiceClient {
   async listPendingRefundFollowUps(params: {
     q?: string;
     postedBy?: 'customer' | 'team_member';
+    excludedCustomerIds?: string;
     limit: number;
     offset: number;
   }): Promise<any> {

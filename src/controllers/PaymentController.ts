@@ -8,6 +8,7 @@ import { AdminUser } from '../models/AdminUser';
 import { Task } from '../models/Task';
 import { enrichEntities } from '../utils/enrichment';
 import { getClientSafeStatus } from '../utils/upstreamHttp';
+import { getExcludedCustomerIdentifiers } from '../services/TaskPostedEmailSettingsService';
 
 async function safeGet<T>(
   path: string,
@@ -352,9 +353,11 @@ export class PaymentController {
         ? Math.min(Math.max(Math.floor(rawLimit), 1), 100)
         : 20;
       const offset = Number.isFinite(rawOffset) ? Math.max(Math.floor(rawOffset), 0) : 0;
+      const excludedCustomerIds = await getExcludedCustomerIdentifiers();
       const result = await taskServiceClient.listPendingRefundFollowUps({
         q: search || undefined,
         postedBy,
+        excludedCustomerIds: excludedCustomerIds.join(','),
         limit,
         offset,
       });
@@ -376,29 +379,30 @@ export class PaymentController {
             .filter(Boolean),
         ),
       );
-      const teamMembers =
+      const [teamMembers, customerProfiles] = await Promise.all([
         teamMemberIds.length > 0
-          ? await AdminUser.find({ userId: { $in: teamMemberIds } })
+          ? AdminUser.find({ userId: { $in: teamMemberIds } })
               .select('userId name')
               .lean()
-          : [];
+          : Promise.resolve([]),
+        customerIds.length > 0
+          ? Profile.find({
+              $or: [
+                { uid: { $in: customerIds } },
+                {
+                  _id: {
+                    $in: customerIds.filter((id: string) => /^[\da-f]{24}$/i.test(id)),
+                  },
+                },
+              ],
+            })
+              .select('uid name phone mobile phoneNumber')
+              .lean()
+          : Promise.resolve([]),
+      ]);
       const teamMemberNames = new Map(
         teamMembers.map((teamMember) => [teamMember.userId, teamMember.name]),
       );
-      const customerProfiles = customerIds.length > 0
-        ? await Profile.find({
-            $or: [
-              { uid: { $in: customerIds } },
-              {
-                _id: {
-                  $in: customerIds.filter((id: string) => /^[\da-f]{24}$/i.test(id)),
-                },
-              },
-            ],
-          })
-            .select('uid name phone mobile phoneNumber')
-            .lean()
-        : [];
       const customerNames = new Map<string, string>();
       const customerPhones = new Map<string, string>();
       customerProfiles.forEach((profile: any) => {

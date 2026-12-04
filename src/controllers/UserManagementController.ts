@@ -111,6 +111,8 @@ export class UserManagementController {
         city: req.query.city as string,
         workArea: req.query.workArea as string,
         workAreaIds: req.query.workAreaIds as string,
+        serviceAreaIds: req.query.serviceAreaIds as string,
+        nearbyTownIds: req.query.nearbyTownIds as string,
         isAadhaarVerified:
           typeof req.query.isAadhaarVerified === 'string'
             ? req.query.isAadhaarVerified === 'true'

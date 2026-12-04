@@ -73,6 +73,8 @@ export class UserServiceClient {
     city?: string;
     workArea?: string;
     workAreaIds?: string;
+    serviceAreaIds?: string;
+    nearbyTownIds?: string;
     area?: string;
     isAadhaarVerified?: boolean;
     registrationCompletion?: 'complete' | 'incomplete';

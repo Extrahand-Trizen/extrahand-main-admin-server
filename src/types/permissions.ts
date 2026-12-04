@@ -152,6 +152,10 @@ export const MAIN_ADMIN_PERMISSIONS: Record<string, Permission[]> = {
     `${Resource.TASK}.${Action.ASSIGN}`,
     `${Resource.TASK_APPLICATION}.${Action.VIEW}`,
     `${Resource.TASK_APPLICATION}.${Action.LIST}`,
+
+    // Support tickets
+    `${Resource.SUPPORT_TICKET}.${Action.VIEW}`,
+    `${Resource.SUPPORT_TICKET}.${Action.LIST}`,
     
     // Analytics
     `${Resource.ANALYTICS}.${Action.VIEW}`,
@@ -187,6 +191,10 @@ export const MAIN_ADMIN_PERMISSIONS: Record<string, Permission[]> = {
     `${Resource.TASK}.${Action.ASSIGN}`,
     `${Resource.TASK_APPLICATION}.${Action.VIEW}`,
     `${Resource.TASK_APPLICATION}.${Action.LIST}`,
+
+    // Support tickets
+    `${Resource.SUPPORT_TICKET}.${Action.VIEW}`,
+    `${Resource.SUPPORT_TICKET}.${Action.LIST}`,
 
     // Analytics
     `${Resource.ANALYTICS}.${Action.VIEW}`,
