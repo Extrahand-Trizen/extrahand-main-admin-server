@@ -2,7 +2,10 @@ import axios, { AxiosError } from 'axios';
 import { randomUUID } from 'node:crypto';
 import { env } from '../config/env';
 import logger from '../config/logger';
-import { WhatsAppDispatchRecord } from '../models/WhatsAppDispatchRecord';
+import {
+  WhatsAppDispatchRecord,
+  type WhatsAppDispatchStatus,
+} from '../models/WhatsAppDispatchRecord';
 import { WhatsAppNotificationSettings } from '../models/WhatsAppNotificationSettings';
 
 export type WorkDispatchWhatsAppInput = {
@@ -25,9 +28,10 @@ export type WorkDispatchWhatsAppResult = {
 export type WorkDispatchWhatsAppStatus = {
   partnerUid: string;
   stage: WorkDispatchWhatsAppInput['stage'];
-  status: 'sending' | 'queued' | 'failed' | 'disabled' | 'suppressed';
+  status: WhatsAppDispatchStatus;
   attemptCount: number;
   lastError?: string;
+  statusRefreshError?: string;
   updatedAt?: Date;
 };
 
@@ -35,6 +39,15 @@ const SETTINGS_KEY = 'automatic_work_dispatch';
 const MAX_ATTEMPTS = 3;
 const STALE_SEND_MS = 5 * 60 * 1000;
 const RETRY_BATCH_SIZE = 50;
+const STATUS_REFRESH_CONCURRENCY = 5;
+
+const RETRYABLE_SUBMISSION_FAILURE_FILTER = {
+  $or: [
+    { providerEventId: { $exists: false } },
+    { providerEventId: null },
+    { providerEventId: '' },
+  ],
+};
 
 export function normalizeWhatsAppRecipientPhone(profile: Record<string, unknown>): string | null {
   const phoneDigits = String(
@@ -123,6 +136,32 @@ export async function getDialogMessageStatus(messageId: string): Promise<DialogM
   return status as DialogMessageStatus;
 }
 
+export async function getDialogMessageStatusByIdempotencyKey(
+  idempotencyKey: string,
+): Promise<DialogMessageStatus> {
+  if (!env.DIALOG_SERVICE_URL || !env.DIALOG_API_KEY) {
+    throw new Error('Dialog direct messaging configuration is incomplete');
+  }
+
+  const response = await axios.get(
+    `${env.DIALOG_SERVICE_URL.replace(/\/+$/, '')}/api/v1/messages/status/by-idempotency-key/${encodeURIComponent(idempotencyKey)}`,
+    {
+      headers: { 'X-API-Key': env.DIALOG_API_KEY },
+      timeout: 12000,
+    },
+  );
+  const status = response.data?.data;
+  if (
+    !status ||
+    typeof status.id !== 'string' ||
+    !['QUEUED', 'SENT', 'DELIVERED', 'READ', 'FAILED'].includes(status.status)
+  ) {
+    throw new Error('Dialog returned an invalid message status response');
+  }
+
+  return status as DialogMessageStatus;
+}
+
 export async function getWhatsAppNotificationSettings(): Promise<{
   enabled: boolean;
 }> {
@@ -144,7 +183,7 @@ export async function updateWhatsAppNotificationSettings(
 
   if (!enabled) {
     await WhatsAppDispatchRecord.updateMany(
-      { status: 'failed' },
+      { status: 'failed', ...RETRYABLE_SUBMISSION_FAILURE_FILTER },
       { $set: { status: 'disabled', lastError: 'Disabled in notification settings' } },
     );
   }
@@ -196,7 +235,7 @@ async function claimDispatchRecord(
       idempotencyKey,
       attemptCount: { $lt: MAX_ATTEMPTS },
       $or: [
-        { status: 'failed' },
+        { status: 'failed', ...RETRYABLE_SUBMISSION_FAILURE_FILTER },
         { status: 'sending', updatedAt: { $lt: staleBefore } },
       ],
     },
@@ -394,27 +433,139 @@ async function submitClaimedDispatch(
   }
 }
 
+const DIALOG_STATUS_RANK: Partial<Record<WhatsAppDispatchStatus, number>> = {
+  queued: 0,
+  sent: 1,
+  delivered: 2,
+  read: 3,
+};
+
+function shouldApplyRefreshedStatus(
+  current: WhatsAppDispatchStatus,
+  next: WhatsAppDispatchStatus,
+): boolean {
+  if (current === next) return false;
+  if (next === 'failed') return current === 'queued' || current === 'sent';
+  const currentRank = DIALOG_STATUS_RANK[current];
+  const nextRank = DIALOG_STATUS_RANK[next];
+  return currentRank !== undefined && nextRank !== undefined && nextRank > currentRank;
+}
+
+function formatDialogFailureReason(providerStatus: DialogMessageStatus): string {
+  const parts = [
+    providerStatus.errorMessage?.trim(),
+    providerStatus.errorCode?.trim() ? `(${providerStatus.errorCode.trim()})` : null,
+  ].filter(Boolean);
+  return parts.join(' ') || 'Dialog reported message delivery failure';
+}
+
 export async function getWorkWhatsAppDispatchStatuses(
   taskId: string,
 ): Promise<WorkDispatchWhatsAppStatus[]> {
   const records = await WhatsAppDispatchRecord.find({ taskId })
-    .sort({ updatedAt: -1 })
+    .sort({ createdAt: -1, updatedAt: -1 })
     .lean();
-  const latest = new Map<string, WorkDispatchWhatsAppStatus>();
+  const latest = new Map<string, (typeof records)[number]>();
   for (const record of records) {
     const key = `${record.partnerUid}:${record.dispatchStage}`;
     if (!latest.has(key)) {
-      latest.set(key, {
-        partnerUid: record.partnerUid,
-        stage: record.dispatchStage,
-        status: record.status,
-        attemptCount: record.attemptCount,
-        lastError: record.lastError,
-        updatedAt: record.updatedAt,
-      });
+      latest.set(key, record);
     }
   }
-  return Array.from(latest.values());
+
+  const refreshErrors = new Map<string, string>();
+  const getRefreshKey = (record: (typeof records)[number]) =>
+    `${record.partnerUid}:${record.dispatchStage}`;
+  const refreshable = Array.from(latest.values()).filter(
+    (record) => record.status === 'queued' || record.status === 'sent',
+  );
+
+  if (env.DIALOG_SERVICE_URL && env.DIALOG_API_KEY) {
+    const statusByDialogStatus: Record<DialogMessageStatus['status'], WhatsAppDispatchStatus> = {
+      QUEUED: 'queued',
+      SENT: 'sent',
+      DELIVERED: 'delivered',
+      READ: 'read',
+      FAILED: 'failed',
+    };
+    let nextIndex = 0;
+    const worker = async () => {
+      while (nextIndex < refreshable.length) {
+        const record = refreshable[nextIndex++];
+        try {
+          let providerStatus: DialogMessageStatus;
+          if (record.providerEventId) {
+            try {
+              providerStatus = await getDialogMessageStatus(record.providerEventId);
+            } catch {
+              providerStatus = await getDialogMessageStatusByIdempotencyKey(
+                record.idempotencyKey,
+              );
+            }
+          } else {
+            providerStatus = await getDialogMessageStatusByIdempotencyKey(
+              record.idempotencyKey,
+            );
+          }
+          const status = statusByDialogStatus[providerStatus.status];
+          if (!shouldApplyRefreshedStatus(record.status, status)) continue;
+
+          const lastError =
+            status === 'failed' ? formatDialogFailureReason(providerStatus) : undefined;
+          const update =
+            status === 'failed'
+              ? { $set: { status, lastError } }
+              : { $set: { status }, $unset: { lastError: 1 } };
+          await WhatsAppDispatchRecord.updateOne({ _id: record._id }, update);
+          record.status = status;
+          record.lastError = lastError;
+          const rawTimestamp =
+            providerStatus.readAt ??
+            providerStatus.deliveredAt ??
+            providerStatus.sentAt ??
+            providerStatus.failedAt ??
+            providerStatus.updatedAt;
+          const parsedTimestamp = rawTimestamp ? new Date(rawTimestamp) : undefined;
+          if (parsedTimestamp && !Number.isNaN(parsedTimestamp.getTime())) {
+            record.updatedAt = parsedTimestamp;
+          }
+          refreshErrors.delete(getRefreshKey(record));
+        } catch (error) {
+          refreshErrors.set(
+            getRefreshKey(record),
+            error instanceof Error ? error.message : String(error),
+          );
+          logger.warn('Failed to refresh work-dispatch WhatsApp status from Dialog', {
+            taskId,
+            partnerUid: record.partnerUid,
+            stage: record.dispatchStage,
+            providerEventId: record.providerEventId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+    };
+    await Promise.all(
+      Array.from(
+        { length: Math.min(STATUS_REFRESH_CONCURRENCY, refreshable.length) },
+        () => worker(),
+      ),
+    );
+  } else {
+    for (const record of refreshable) {
+      refreshErrors.set(getRefreshKey(record), 'Dialog status lookup is not configured');
+    }
+  }
+
+  return Array.from(latest.values()).map((record) => ({
+    partnerUid: record.partnerUid,
+    stage: record.dispatchStage,
+    status: record.status,
+    attemptCount: record.attemptCount,
+    lastError: record.lastError,
+    statusRefreshError: refreshErrors.get(getRefreshKey(record)),
+    updatedAt: record.updatedAt,
+  }));
 }
 
 export async function resendWorkWhatsApp(
@@ -482,7 +633,7 @@ export async function dispatchWorkWhatsApp(
 export async function retryFailedWorkWhatsAppDispatches(): Promise<void> {
   if (!(await getWhatsAppNotificationSettings()).enabled) {
     await WhatsAppDispatchRecord.updateMany(
-      { status: 'failed' },
+      { status: 'failed', ...RETRYABLE_SUBMISSION_FAILURE_FILTER },
       { $set: { status: 'disabled', lastError: 'Notifications are disabled' } },
     );
     return;
@@ -491,6 +642,7 @@ export async function retryFailedWorkWhatsAppDispatches(): Promise<void> {
   const failed = await WhatsAppDispatchRecord.find({
     status: 'failed',
     attemptCount: { $lt: MAX_ATTEMPTS },
+    ...RETRYABLE_SUBMISSION_FAILURE_FILTER,
   })
     .sort({ updatedAt: 1 })
     .limit(RETRY_BATCH_SIZE)
@@ -499,7 +651,7 @@ export async function retryFailedWorkWhatsAppDispatches(): Promise<void> {
   for (const candidate of failed) {
     if (!(await getWhatsAppNotificationSettings()).enabled) {
       await WhatsAppDispatchRecord.updateMany(
-        { status: 'failed' },
+        { status: 'failed', ...RETRYABLE_SUBMISSION_FAILURE_FILTER },
         { $set: { status: 'disabled', lastError: 'Notifications are disabled' } },
       );
       return;
@@ -510,6 +662,7 @@ export async function retryFailedWorkWhatsAppDispatches(): Promise<void> {
         _id: candidate._id,
         status: 'failed',
         attemptCount: { $lt: MAX_ATTEMPTS },
+        ...RETRYABLE_SUBMISSION_FAILURE_FILTER,
       },
       {
         $set: { status: 'sending' },
