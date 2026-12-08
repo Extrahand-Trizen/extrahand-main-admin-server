@@ -28,6 +28,12 @@ router.get(
 );
 
 router.get(
+  '/partner-registrations',
+  requirePermission(`${Resource.ANALYTICS}.${Action.VIEW}`),
+  AnalyticsController.getPartnerRegistrationAnalytics
+);
+
+router.get(
   '/Customers/verification-comparison',
   requirePermission(`${Resource.ANALYTICS}.${Action.VIEW}`),
   AnalyticsController.getCustomerVerificationComparison

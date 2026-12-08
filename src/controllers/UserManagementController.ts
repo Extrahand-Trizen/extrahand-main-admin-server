@@ -118,6 +118,10 @@ export class UserManagementController {
             ? req.query.isAadhaarVerified === 'true'
             : undefined,
         registrationCompletion,
+        submittedPartnersOnly:
+          typeof req.query.submittedPartnersOnly === 'string'
+            ? req.query.submittedPartnersOnly === 'true'
+            : undefined,
         isCertified:
           typeof req.query.isCertified === 'string'
             ? req.query.isCertified === 'true'
