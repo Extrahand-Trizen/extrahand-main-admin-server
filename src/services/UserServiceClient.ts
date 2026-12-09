@@ -77,6 +77,7 @@ export class UserServiceClient {
     nearbyTownIds?: string;
     area?: string;
     isAadhaarVerified?: boolean;
+    hasLocation?: boolean;
     registrationCompletion?: 'complete' | 'incomplete';
     isCertified?: boolean;
     isPaymentTester?: boolean;

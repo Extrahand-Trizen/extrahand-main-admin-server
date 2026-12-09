@@ -1970,6 +1970,86 @@ export class TaskManagementController {
     }
   }
 
+  static async getOperationsBookingDispatchPreview(req: Request, res: Response): Promise<void> {
+    try {
+      const { taskId } = req.params;
+      const result = await taskServiceClient.getOperationsBookingDispatchPreview(taskId);
+      res.json({ success: true, data: result.data || result });
+    } catch (error: any) {
+      logger.error('Operations booking dispatch preview failed:', error);
+      res.status(getClientSafeStatus(error)).json({
+        success: false,
+        error: error.response?.data?.error || 'Failed to load eligible partners',
+      });
+    }
+  }
+
+  static async startOperationsBookingDispatch(req: Request, res: Response): Promise<void> {
+    try {
+      const { taskId } = req.params;
+      const { preferredPartnerUids, otherEligiblePartnerUids } = req.body || {};
+      const result = await taskServiceClient.startOperationsBookingDispatch(taskId, {
+        preferredPartnerUids,
+        otherEligiblePartnerUids,
+      });
+      taskServiceClient.invalidateTaskCache(taskId);
+      TaskManagementController.invalidateCache();
+
+      await createAuditLog(
+        req,
+        `${Resource.TASK}.start_dispatch`,
+        Resource.TASK,
+        taskId,
+        {
+          offered: result?.data?.offered ?? result?.offered ?? false,
+          preferredCount: preferredPartnerUids?.length || 0,
+          otherEligibleCount: otherEligiblePartnerUids?.length || 0,
+        },
+      );
+
+      res.json({ success: true, data: result.data || result });
+    } catch (error: any) {
+      logger.error('Start operations booking dispatch failed:', error);
+      res.status(getClientSafeStatus(error)).json({
+        success: false,
+        error: error.response?.data?.error || 'Failed to start dispatch',
+      });
+    }
+  }
+
+  static async updateOperationsBookingDispatchSelection(req: Request, res: Response): Promise<void> {
+    try {
+      const { taskId } = req.params;
+      const { preferredPartnerUids, otherEligiblePartnerUids } = req.body || {};
+      const result = await taskServiceClient.updateOperationsBookingDispatchSelection(taskId, {
+        preferredPartnerUids,
+        otherEligiblePartnerUids,
+      });
+      taskServiceClient.invalidateTaskCache(taskId);
+      TaskManagementController.invalidateCache();
+
+      await createAuditLog(
+        req,
+        `${Resource.TASK}.update_dispatch_recipients`,
+        Resource.TASK,
+        taskId,
+        {
+          preferredCount: preferredPartnerUids?.length || 0,
+          otherEligibleCount: otherEligiblePartnerUids?.length || 0,
+          notifiedCount: result?.data?.notifiedCount ?? result?.notifiedCount ?? 0,
+        },
+      );
+
+      res.json({ success: true, data: result.data || result });
+    } catch (error: any) {
+      logger.error('Update operations dispatch recipients failed:', error);
+      res.status(getClientSafeStatus(error)).json({
+        success: false,
+        error: error.response?.data?.error || 'Failed to update dispatch recipients',
+      });
+    }
+  }
+
   /**
    * POST /api/v1/tasks/:taskId/delete-requests
    * Operations creates a delete request for Super Admin approval.

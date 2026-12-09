@@ -117,6 +117,10 @@ export class UserManagementController {
           typeof req.query.isAadhaarVerified === 'string'
             ? req.query.isAadhaarVerified === 'true'
             : undefined,
+        hasLocation:
+          typeof req.query.hasLocation === 'string'
+            ? req.query.hasLocation === 'true'
+            : undefined,
         registrationCompletion,
         isCertified:
           typeof req.query.isCertified === 'string'

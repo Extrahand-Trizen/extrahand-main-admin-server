@@ -72,6 +72,7 @@ export class OperationsBookingController {
         req.body?.paymentReference || req.body?.razorpayPaymentId || '',
       ).trim();
       const couponApplied = req.body?.couponApplied;
+      const reassignExistingTask = req.body?.reassignExistingTask;
       if (!paymentReference) {
         res.status(400).json({ success: false, error: 'Payment reference is required' });
         return;
@@ -80,11 +81,16 @@ export class OperationsBookingController {
         res.status(400).json({ success: false, error: 'couponApplied must be a boolean' });
         return;
       }
+      if (reassignExistingTask !== undefined && typeof reassignExistingTask !== 'boolean') {
+        res.status(400).json({ success: false, error: 'reassignExistingTask must be a boolean' });
+        return;
+      }
       const result = await taskServiceClient.linkOperationsBookingPayment(
         req.params.orderId,
         {
           paymentReference,
           couponApplied,
+          reassignExistingTask,
           linkedByAdminId: req.admin.userId,
         },
       );
@@ -99,6 +105,31 @@ export class OperationsBookingController {
       res.status(getClientSafeStatus(error)).json({
         success: false,
         error: error.response?.data?.error || 'Failed to link payment to booking',
+      });
+    }
+  }
+
+  static async getPaymentLinks(req: Request, res: Response): Promise<void> {
+    try {
+      if (!req.admin?.userId) {
+        res.status(401).json({ success: false, error: 'Admin authentication required' });
+        return;
+      }
+      const paymentReference = String(req.body?.paymentReference || '').trim();
+      if (!paymentReference) {
+        res.status(400).json({ success: false, error: 'Payment reference is required' });
+        return;
+      }
+      const result = await taskServiceClient.getOperationsBookingPaymentLinks(
+        req.params.orderId,
+        paymentReference,
+      );
+      res.json(result);
+    } catch (error: any) {
+      logger.error('Operations booking payment link check failed:', error);
+      res.status(getClientSafeStatus(error)).json({
+        success: false,
+        error: error.response?.data?.error || 'Failed to check payment links',
       });
     }
   }

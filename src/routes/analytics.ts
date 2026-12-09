@@ -16,6 +16,12 @@ router.get(
 );
 
 router.get(
+  '/users/missing-location',
+  requirePermission(`${Resource.ANALYTICS}.${Action.VIEW}`),
+  AnalyticsController.getMissingLocationAnalytics
+);
+
+router.get(
   '/tasks/categories/performance',
   requirePermission(`${Resource.ANALYTICS}.${Action.VIEW}`),
   AnalyticsController.getTaskCategoryPerformance

@@ -25,6 +25,7 @@ const catalogRoutes: Array<{ method: string; path: RegExp }> = [
   { method: 'GET', path: /^\/catalog\/skus\/content$/ },
   { method: 'POST', path: /^\/catalog\/skus\/content$/ },
   { method: 'PATCH', path: new RegExp(`^/catalog/skus/content/${COUPON_ID}$`) },
+  { method: 'DELETE', path: new RegExp(`^/catalog/skus/content/${COUPON_ID}$`) },
   { method: 'GET', path: /^\/catalog\/home-promotions$/ },
   { method: 'POST', path: /^\/catalog\/home-promotions$/ },
   { method: 'PATCH', path: new RegExp(`^/catalog/home-promotions/${COUPON_ID}$`) },
@@ -77,7 +78,7 @@ export class CouponManagementController {
       res.status(status).json(
         responseBody || {
           success: false,
-          error: 'Coupon service is unavailable',
+          error: 'Service catalog is unavailable. The Task Service could not be reached.',
         },
       );
     }

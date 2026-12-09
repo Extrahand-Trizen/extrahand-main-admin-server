@@ -207,12 +207,24 @@ export class TaskServiceClient {
     payload: {
       paymentReference: string;
       couponApplied?: boolean;
+      reassignExistingTask?: boolean;
       linkedByAdminId: string;
     },
   ): Promise<any> {
     const response = await this.client.post(
       `/api/v1/bookings/internal/operations/${encodeURIComponent(orderId)}/payment`,
       payload,
+    );
+    return response.data;
+  }
+
+  async getOperationsBookingPaymentLinks(
+    orderId: string,
+    paymentReference: string,
+  ): Promise<any> {
+    const response = await this.client.post(
+      `/api/v1/bookings/internal/operations/${encodeURIComponent(orderId)}/payment/check`,
+      { paymentReference },
     );
     return response.data;
   }
@@ -237,6 +249,35 @@ export class TaskServiceClient {
     const response = await this.client.post(
       `/api/v1/tasks/${taskId}/dispatch/notify-stage`,
       { stage },
+    );
+    return response.data;
+  }
+
+  async getOperationsBookingDispatchPreview(taskId: string): Promise<any> {
+    const response = await this.client.get(
+      `/api/v1/tasks/${encodeURIComponent(taskId)}/dispatch-preview`,
+    );
+    return response.data;
+  }
+
+  async startOperationsBookingDispatch(
+    taskId: string,
+    selection: { preferredPartnerUids: string[]; otherEligiblePartnerUids: string[] },
+  ): Promise<any> {
+    const response = await this.client.post(
+      `/api/v1/tasks/${encodeURIComponent(taskId)}/dispatch/start`,
+      selection,
+    );
+    return response.data;
+  }
+
+  async updateOperationsBookingDispatchSelection(
+    taskId: string,
+    selection: { preferredPartnerUids: string[]; otherEligiblePartnerUids: string[] },
+  ): Promise<any> {
+    const response = await this.client.patch(
+      `/api/v1/tasks/${encodeURIComponent(taskId)}/dispatch/selection`,
+      selection,
     );
     return response.data;
   }

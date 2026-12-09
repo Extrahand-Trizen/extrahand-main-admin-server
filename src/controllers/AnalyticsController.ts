@@ -59,6 +59,50 @@ function derivePrimaryRole(roles: Array<'Helper' | 'Customer'>): 'Helper' | 'Cus
 }
 
 export class AnalyticsController {
+  static async getMissingLocationAnalytics(_req: Request, res: Response): Promise<void> {
+    try {
+      const [customerResult, partnerResult, bothRolesResult] = await Promise.all([
+        userServiceClient.listUsers({
+          role: 'customer_only',
+          hasLocation: false,
+          page: 1,
+          limit: 1,
+        }),
+        userServiceClient.listUsers({
+          role: 'partner_only',
+          hasLocation: false,
+          page: 1,
+          limit: 1,
+        }),
+        userServiceClient.listUsers({
+          role: 'customer_partner_both',
+          hasLocation: false,
+          page: 1,
+          limit: 1,
+        }),
+      ]);
+
+      const customers = extractTotal(customerResult);
+      const partners = extractTotal(partnerResult);
+      const bothRoles = extractTotal(bothRolesResult);
+      const data = {
+        total: customers + partners + bothRoles,
+        customers,
+        partners,
+        bothRoles,
+        generatedAt: new Date().toISOString(),
+      };
+
+      res.json({ success: true, data });
+    } catch (error: any) {
+      logger.error('Get missing location analytics error:', error);
+      res.status(getClientSafeStatus(error)).json({
+        success: false,
+        error: error.response?.data?.error || 'Failed to fetch missing location analytics',
+      });
+    }
+  }
+
   static async getTaskCategoryPerformance(req: Request, res: Response): Promise<void> {
     try {
       const range = getRange(req.query.range as string | undefined);

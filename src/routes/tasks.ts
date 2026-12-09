@@ -39,6 +39,11 @@ router.post(
   requirePermission(`${Resource.TASK}.${Action.UPDATE}`),
   OperationsBookingController.linkPayment,
 );
+router.post(
+  '/operations/:orderId/payment/check',
+  requirePermission(`${Resource.TASK}.${Action.UPDATE}`),
+  OperationsBookingController.getPaymentLinks,
+);
 
 // Delete-request workflows (must come before "/:taskId" routes)
 router.get(
@@ -148,6 +153,24 @@ router.post(
   '/:taskId/dispatch/notify-stage',
   requirePermission(`${Resource.TASK}.${Action.UPDATE}`),
   TaskManagementController.notifyBookNowDispatchStage
+);
+
+router.post(
+  '/:taskId/dispatch/start',
+  requirePermission(`${Resource.TASK}.${Action.UPDATE}`),
+  TaskManagementController.startOperationsBookingDispatch
+);
+
+router.patch(
+  '/:taskId/dispatch/selection',
+  requirePermission(`${Resource.TASK}.${Action.UPDATE}`),
+  TaskManagementController.updateOperationsBookingDispatchSelection
+);
+
+router.get(
+  '/:taskId/dispatch-preview',
+  requirePermission(`${Resource.TASK}.${Action.VIEW}`),
+  TaskManagementController.getOperationsBookingDispatchPreview
 );
 
 router.get(
