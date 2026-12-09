@@ -79,6 +79,7 @@ export class UserServiceClient {
     isAadhaarVerified?: boolean;
     hasLocation?: boolean;
     registrationCompletion?: 'complete' | 'incomplete';
+    submittedPartnersOnly?: boolean;
     isCertified?: boolean;
     isPaymentTester?: boolean;
     createdFrom?: string;

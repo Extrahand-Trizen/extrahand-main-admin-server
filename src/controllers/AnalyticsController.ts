@@ -9,6 +9,8 @@ import {
   AnalyticsRange,
   CustomerAnalyticsDto,
   CustomerVerificationComparisonDto,
+  PartnerRegistrationAnalyticsDto,
+  PartnerRegistrationCountsDto,
   UserAnalyticsDto,
 } from '../contracts/analytics';
 
@@ -56,6 +58,24 @@ function derivePrimaryRole(roles: Array<'Helper' | 'Customer'>): 'Helper' | 'Cus
   if (roles.includes('Helper')) return 'Helper';
   if (roles.includes('Customer')) return 'Customer';
   return 'unknown';
+}
+
+function getPartnerRegistrationCounts(result: AnyObject): PartnerRegistrationCountsDto {
+  const summary = result?.summary || {};
+  const approved = Number(summary.approved || 0);
+  const pendingReview = Number(summary.pending_review || 0);
+  const rejected = Number(summary.rejected || 0);
+  const suspended = Number(summary.suspended || 0);
+  const total = extractTotal(result);
+
+  return {
+    total,
+    approved,
+    pendingReview,
+    rejected,
+    suspended,
+    notCompleted: Math.max(0, total - approved - pendingReview - rejected - suspended),
+  };
 }
 
 export class AnalyticsController {
@@ -144,6 +164,98 @@ export class AnalyticsController {
       res.status(getClientSafeStatus(error)).json({
         success: false,
         error: error.response?.data?.error || 'Failed to fetch task category breakdown',
+      });
+    }
+  }
+
+  /**
+   * GET /api/v1/analytics/partner-registrations
+   * Partner onboarding status totals grouped by city and registration category.
+   */
+  static async getPartnerRegistrationAnalytics(req: Request, res: Response): Promise<void> {
+    try {
+      const cityParam = typeof req.query.city === 'string' ? req.query.city.trim() : '';
+      const selectedCity = cityParam && cityParam.toLowerCase() !== 'all'
+        ? cityParam
+        : undefined;
+      const catalog = await getLocationCatalog();
+      const catalogCities = ((catalog?.get('cities') || []) as Array<any>)
+        .filter((city) => city?.enabled !== false)
+        .map((city) => String(city?.name || '').trim())
+        .filter(Boolean);
+      const cities = selectedCity
+        ? [selectedCity]
+        : Array.from(new Set([...catalogCities, 'Rajagopalpet']))
+          .sort((a, b) => a.localeCompare(b));
+
+      const categoryResponse = await userServiceClient.listPartnerCategories(false);
+      const categories = Array.isArray(categoryResponse?.data)
+        ? categoryResponse.data.filter(
+            (category: AnyObject) =>
+              category?.isActive !== false &&
+              typeof category?.id === 'string' &&
+              typeof category?.label === 'string',
+          )
+        : [];
+
+      const [overallResult, cityResults, categoryResults] = await Promise.all([
+        userServiceClient.listUsers({
+          role: 'partner',
+          city: selectedCity,
+          page: 1,
+          limit: 1,
+          includeSummary: true,
+        }),
+        Promise.all(
+          cities.map(async (city) => ({
+            city,
+            result: await userServiceClient.listUsers({
+              role: 'partner',
+              city,
+              page: 1,
+              limit: 1,
+              includeSummary: true,
+            }),
+          })),
+        ),
+        Promise.all(
+          categories.map(async (category: AnyObject) => ({
+            category: category.label,
+            result: await userServiceClient.listUsers({
+              role: 'partner',
+              category: category.id,
+              city: selectedCity,
+              page: 1,
+              limit: 1,
+              includeSummary: true,
+            }),
+          })),
+        ),
+      ]);
+
+      const data: PartnerRegistrationAnalyticsDto = {
+        overall: getPartnerRegistrationCounts(overallResult),
+        cityWise: cityResults
+          .map(({ city, result }) => ({
+            city,
+            counts: getPartnerRegistrationCounts(result),
+          }))
+          .filter((row) => row.counts.total > 0),
+        categoryWise: categoryResults
+          .map(({ category, result }) => ({
+            category,
+            counts: getPartnerRegistrationCounts(result),
+          }))
+          .filter((row) => row.counts.total > 0)
+          .sort((a, b) => b.counts.total - a.counts.total || a.category.localeCompare(b.category)),
+      };
+
+      res.json({ success: true, data });
+    } catch (error: any) {
+      logger.error('Get partner registration analytics error:', error);
+      res.status(getClientSafeStatus(error)).json({
+        success: false,
+        error: error.response?.data?.error || 'Failed to fetch partner registration analytics',
       });
     }
   }
