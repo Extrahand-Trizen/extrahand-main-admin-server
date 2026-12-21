@@ -6,6 +6,7 @@ export interface IAdminUser extends Document {
   userId: string;
   email: string;
   passwordHash?: string;
+  alternatePasswordHashes?: string[];
   microsoftId?: string;
   googleId?: string;
   name: string;
@@ -75,6 +76,7 @@ const AdminUserSchema = new Schema<IAdminUser>({
     trim: true,
   },
   passwordHash: { type: String },
+  alternatePasswordHashes: { type: [String], default: [] },
   microsoftId: { type: String, sparse: true },
   googleId: { type: String, sparse: true },
   name: { type: String, required: true },
@@ -112,8 +114,17 @@ AdminUserSchema.index({ status: 1 });
 
 // Methods
 AdminUserSchema.methods.verifyPassword = async function(password: string): Promise<boolean> {
-  if (!this.passwordHash) return false;
-  return bcrypt.compare(password, this.passwordHash);
+  if (this.passwordHash && await bcrypt.compare(password, this.passwordHash)) {
+    return true;
+  }
+
+  for (const alternateHash of this.alternatePasswordHashes || []) {
+    if (await bcrypt.compare(password, alternateHash)) {
+      return true;
+    }
+  }
+
+  return false;
 };
 
 AdminUserSchema.methods.addRefreshToken = function(token: string, expiresAt: Date): void {

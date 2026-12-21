@@ -304,6 +304,52 @@ export class PaymentController {
     }
   }
 
+  static async updateRefundFollowUpStatus(req: Request, res: Response): Promise<void> {
+    const { id } = req.params;
+    const { status } = req.body || {};
+    if (!id) {
+      res.status(400).json({ success: false, error: 'Refund follow-up id is required' });
+      return;
+    }
+    if (
+      status !== 'pending_admin' &&
+      status !== 'initiated' &&
+      status !== 'bank_processing' &&
+      status !== 'refund_credited'
+    ) {
+      res.status(400).json({
+        success: false,
+        error: 'status must be pending_admin, initiated, bank_processing, or refund_credited',
+      });
+      return;
+    }
+
+    try {
+      const result = await taskServiceClient.updateRefundFollowUpStatus(id, status);
+      if (
+        !result.success ||
+        !result.data ||
+        result.data.id !== id ||
+        result.data.refundFollowUpStatus !== status
+      ) {
+        throw new Error(result.error || 'Task service did not confirm the refund status update');
+      }
+      res.json({ success: true, data: result.data });
+    } catch (error: any) {
+      logger.error('Update refund follow-up status error:', {
+        id,
+        status,
+        message: error?.message,
+        upstreamStatus: error?.response?.status,
+        upstreamError: error?.response?.data,
+      });
+      res.status(getClientSafeStatus(error)).json({
+        success: false,
+        error: error.response?.data?.error || 'Failed to update refund follow-up status',
+      });
+    }
+  }
+
   static async getRefundById(req: Request, res: Response): Promise<void> {
     try {
       const { id } = req.params;
@@ -346,6 +392,24 @@ export class PaymentController {
         }
         postedBy = rawPostedBy;
       }
+      const rawStatus = req.query.status;
+      let status: 'pending_admin' | 'initiated' | 'bank_processing' | 'refund_credited' | undefined;
+      if (rawStatus !== undefined) {
+        if (
+          typeof rawStatus !== 'string' ||
+          (rawStatus !== 'pending_admin' &&
+            rawStatus !== 'initiated' &&
+            rawStatus !== 'bank_processing' &&
+            rawStatus !== 'refund_credited')
+        ) {
+          res.status(400).json({
+            success: false,
+            error: 'status must be pending_admin, initiated, bank_processing, or refund_credited',
+          });
+          return;
+        }
+        status = rawStatus;
+      }
 
       const rawLimit = Number(req.query.limit);
       const rawOffset = Number(req.query.offset);
@@ -357,6 +421,7 @@ export class PaymentController {
       const result = await taskServiceClient.listPendingRefundFollowUps({
         q: search || undefined,
         postedBy,
+        status,
         excludedCustomerIds: excludedCustomerIds.join(','),
         limit,
         offset,

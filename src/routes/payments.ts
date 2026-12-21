@@ -61,6 +61,12 @@ router.get(
   PaymentController.listRefundFollowUps
 );
 
+router.patch(
+  '/refund-follow-ups/:id/status',
+  requirePermission(`${Resource.PAYMENT}.${Action.UPDATE}`),
+  PaymentController.updateRefundFollowUpStatus
+);
+
 router.get(
   '/refunds/:id',
   requirePermission(`${Resource.PAYMENT}.${Action.LIST}`),

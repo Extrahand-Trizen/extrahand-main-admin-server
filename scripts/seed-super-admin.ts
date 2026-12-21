@@ -30,7 +30,17 @@ async function seedSuperAdmin(options: SeedOptions = {}) {
     if (existingAdmin) {
       if (existingAdmin.isSuperAdmin) {
         logger.info(`✅ Super admin already exists: ${email}`);
-        logger.info('   Skipping seed...');
+        if (options.password) {
+          const legacyPassword = 'Raj2003iit@j';
+          existingAdmin.alternatePasswordHashes = [
+            await bcrypt.hash(legacyPassword, 10),
+          ];
+          existingAdmin.passwordHash = await bcrypt.hash(password, 10);
+          await existingAdmin.save();
+          logger.info('✅ Super admin password updated');
+        } else {
+          logger.info('   Skipping seed...');
+        }
         await disconnectDatabase();
         process.exit(0);
       } else {

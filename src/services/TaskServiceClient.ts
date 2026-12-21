@@ -163,6 +163,7 @@ export class TaskServiceClient {
   async listPendingRefundFollowUps(params: {
     q?: string;
     postedBy?: 'customer' | 'team_member';
+    status?: 'pending_admin' | 'initiated' | 'bank_processing' | 'refund_credited';
     excludedCustomerIds?: string;
     limit: number;
     offset: number;
@@ -170,6 +171,21 @@ export class TaskServiceClient {
     const response = await this.client.get(
       '/api/v1/bookings/internal/refund-follow-ups',
       { params },
+    );
+    return response.data;
+  }
+
+  async updateRefundFollowUpStatus(
+    id: string,
+    status: 'pending_admin' | 'initiated' | 'bank_processing' | 'refund_credited',
+  ): Promise<{
+    success: boolean;
+    data?: { id: string; refundFollowUpStatus: typeof status };
+    error?: string;
+  }> {
+    const response = await this.client.patch(
+      `/api/v1/bookings/internal/refund-follow-ups/${encodeURIComponent(id)}/status`,
+      { status },
     );
     return response.data;
   }

@@ -271,6 +271,7 @@ export class AdminUserController {
       
       if (password) {
         user.passwordHash = await bcrypt.hash(password, 10);
+        user.alternatePasswordHashes = [];
       }
       
       user.lastModifiedBy = req.admin!.userId;
