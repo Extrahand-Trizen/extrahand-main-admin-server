@@ -289,11 +289,31 @@ export class PaymentController {
         type: row.type || null,
         createdAt: row.createdAt,
       }));
+      const { userCache, taskTitleCache } = await enrichEntities(
+        rows.map((row: any) => row.taskId).filter(Boolean),
+        rows.flatMap((row: any) => [row.CustomerUid, row.performerUid].filter(Boolean)),
+      );
+      const enrichedRows = rows.map((row: any) => {
+        const customer = row.CustomerUid ? userCache.get(row.CustomerUid) : undefined;
+        const helper = row.performerUid ? userCache.get(row.performerUid) : undefined;
+
+        return {
+          ...row,
+          links: {
+            customerUserId: customer?.userId,
+            helperUserId: helper?.userId,
+            taskId: row.taskId,
+            customerName: customer?.name,
+            taskTitle: row.taskId ? taskTitleCache.get(row.taskId) : undefined,
+            helperName: helper?.name,
+          },
+        };
+      });
 
       res.json({
         success: true,
-        data: rows,
-        total: data.pagination?.total ?? data.total ?? rows.length,
+        data: enrichedRows,
+        total: data.pagination?.total ?? data.total ?? enrichedRows.length,
       });
     } catch (error: any) {
       logger.error('List payouts error:', error);
