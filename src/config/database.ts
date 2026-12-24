@@ -2,6 +2,8 @@ import dns from 'node:dns';
 import mongoose from 'mongoose';
 import logger from './logger';
 import { env } from './env';
+import { mongoFailureMessage } from './mongoFailure';
+import { finished } from 'node:stream/promises';
 
 const DNS_FALLBACK_SERVERS = ['8.8.8.8', '8.8.4.4'];
 
@@ -43,7 +45,10 @@ export const connectDatabase = async (): Promise<void> => {
 
     logger.info('✅ MongoDB connected');
   } catch (error) {
-    logger.error('❌ MongoDB connection failed:', error);
+    logger.error(mongoFailureMessage(error), error);
+    const flushed = finished(logger, { readable: false });
+    logger.end();
+    await flushed.catch(() => undefined);
     process.exit(1);
   }
 };
